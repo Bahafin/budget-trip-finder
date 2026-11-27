@@ -38,3 +38,37 @@
   3. A second model as a cross-check.
 - **Cost and time:** $0 on the free NIM tier plus Tavily's free allowance. About 3-6 minutes per question, 4 at a time: about 1-2 hours for the 49 questions. The site needs about 40 places × 3 months × 3 levels ≈ 360 questions a month, so it would run as a background monthly job, not on page views.
 - **Caveat:** the real prices are single Booking.com first-page medians on one day, so some "misses" are the checking method itself (e.g. New York in December).
+
+## Round 2: tightened skill (same 50 trips, one answer per question)
+
+What changed in the skill (version `9e478b28`):
+- **The target is spelled out:** "typical" means the middle of a booking site's first page for that star rating, taxes included, on an ordinary week. That's exactly how our real prices were checked.
+- **Booking and price-comparison sites' star-level averages** (KAYAK, momondo, HotelsCombined and similar) now set the typical figure. Market reports (STR, CoStar, Knight Frank), luxury guides and Disney resort tables are cross-checks only.
+- **Season and taxes are adjusted once:** no peak uplift on a figure that is already for that month, and no taxes on a figure that already includes them.
+- **A final check:** if the answer is more than 1.4 times a booking-site average, or under 0.7 times it, the agent must move toward the average or say why.
+
+The runner now caches answers per skill version and can ask each question several times and take the median (`--runs N`).
+
+| Hotel per night, error vs real | Median | 90th pct | Within 25% | Bias |
+|---|---|---|---|---|
+| Ours (LiteAPI sandbox bands) | 24% | 46% | 25 / 50 | -8% |
+| Agent, round 1 | 26% | 96% | 24 / 50 | +14% |
+| **Agent, round 2** | **19%** | **58%** | **30 / 49** | **+3%** |
+| **Average of round 2 and ours** | **14%** | **38%** | **36 / 49** | -3% |
+
+(The 90th percentiles are computed slightly differently from the round 1 table above; both rounds are scored the same way here.)
+
+- **Better than LiteAPI sandbox on its own now** (19% vs 24%), and almost unbiased. The real price fell inside its range on 32 of 49.
+- **By comfort level:** budget 11%, upscale 17%, mid 24%.
+- **Fixed or much better:**
+  - Bangkok 4-star: $120 vs $92 real (was $195).
+  - Bangkok 5-star: $290 vs $293 real (was $480).
+  - Fort Lauderdale 4-star: +52% (was +126%).
+  - Dubai 5-star: +115% (was +191%).
+- **Still wrong:**
+  - **Orlando 5-star**, twice: about 3 times the real price. Its sources are Disney-heavy; the Booking.com search found cheaper non-Disney 5-stars.
+  - **Kingston and Cancun 4-star:** about twice the real price.
+  - **New misses on the low side:** Punta Cana 4-star (-49%) and Frankfurt 5-star (-49%).
+- **Caution: tuned on the test.** The skill was tightened by looking at these same 50 trips, so 19% flatters it a little. Before relying on it, check it on fresh trips (Gate A 2.4b with new dates would do).
+- **Speed:** NIM's free tier was slow today, at about 10 minutes per question with 8 at a time. A monthly run of about 360 questions would take most of a day in the background, which is still fine.
+- **Still running:** two more answers per question, for the median-of-three score.

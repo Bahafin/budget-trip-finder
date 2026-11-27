@@ -33,7 +33,7 @@ SKILL = ROOT / ".claude" / "skills" / "hotel-price-research" / "SKILL.md"
 CACHE = ROOT / "var" / "research" / "hotels"
 SHEET = ROOT / "docs" / "gate-a" / "sheet.csv"
 NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-DEFAULT_MODEL = "moonshotai/kimi-k3.1-pro"
+DEFAULT_MODEL = "mistralai/mistral-large-4-1t-a52b"
 UA = "FarEnoughResearch/0.1 (+https://farenoughtrips.com/about/)"
 MAX_STEPS = 14
 PAGE_CHARS = 12000
@@ -232,9 +232,14 @@ def check(answer: dict[str, Any]) -> list[str]:
 
 # ---- The 50-trip test -------------------------------------------------------------------------------------
 
-def cached(city: str, country: str, month: str, tier: str, model: str, today: str) -> dict[str, Any]:
+def skill_version() -> str:
+    return hashlib.sha1(skill_text().encode()).hexdigest()[:8]
+
+
+def cached(city: str, country: str, month: str, tier: str, model: str, today: str, run: int = 0) -> dict[str, Any]:
+    """One answer per (question, model, skill version, run number); a changed skill asks afresh."""
     key = hashlib.sha1(f"{model}|{city}|{country}|{month}|{tier}".encode()).hexdigest()[:16]
-    path = CACHE / f"{month}-{tier}-{re.sub(r'[^a-z]+', '-', city.lower())}-{key}.json"
+    path = CACHE / skill_version() / f"{month}-{tier}-{re.sub(r'[^a-z]+', '-', city.lower())}-{key}-r{run}.json"
     if path.exists():
         return json.loads(path.read_text(encoding="utf8"))
     log: list = []
@@ -252,23 +257,36 @@ def cached(city: str, country: str, month: str, tier: str, model: str, today: st
     return ans
 
 
-def gate_a(model: str, limit: int | None, today: str, workers: int = 4) -> dict[str, Any]:
+def combined(answers: list[dict[str, Any]]) -> dict[str, Any]:
+    """Median low, typical and high of the usable answers to one question (several runs smooth out bad luck)."""
+    for a in answers:
+        a.setdefault("_meta", {})["problems"] = check(a)  # rules may have changed since the answer was cached
+    ok = [a for a in answers if not a.get("no_data") and not a["_meta"]["problems"]]
+    if not ok:
+        return answers[0]
+    med = {f: statistics.median(float(a["nightly_cad"][f]) for a in ok) for f in ("low", "typical", "high")}
+    best = min(ok, key=lambda a: abs(float(a["nightly_cad"]["typical"]) - med["typical"]))
+    return {**best, "nightly_cad": med, "_meta": {**best["_meta"], "runs": len(answers), "usable_runs": len(ok),
+                                                  "typicals": [float(a["nightly_cad"]["typical"]) for a in ok]}}
+
+
+def gate_a(model: str, limit: int | None, today: str, workers: int = 4, runs: int = 1) -> dict[str, Any]:
     from concurrent.futures import ThreadPoolExecutor
 
     rows = [r for r in csv.DictReader(SHEET.open(encoding="utf8")) if r["real_hotel_night"]]
     if limit:
         rows = rows[:limit]
     todo = sorted({(r["name"], r["country"], r["depart"][:7], r["tier"]) for r in rows})
+    jobs = [(q, n) for n in range(runs) for q in todo]  # first runs of everything before any repeats
     with ThreadPoolExecutor(workers) as pool:  # research first, a few at a time (answers are cached)
-        list(pool.map(lambda q: cached(*q, model, today), todo))
+        list(pool.map(lambda j: cached(*j[0], model, today, j[1]), jobs))
     ours, agent, rows_out = [], [], []
     for r in rows:
         real = float(r["real_hotel_night"])
-        a = cached(r["name"], r["country"], r["depart"][:7], r["tier"], model, today)
+        a = combined([cached(r["name"], r["country"], r["depart"][:7], r["tier"], model, today, n) for n in range(runs)])
         mine = float(r["hotel_night_expected"])
         e_ours = (mine - real) / real
         ours.append(e_ours)
-        a["_meta"]["problems"] = check(a)  # rules may have changed since the answer was cached
         usable = not a.get("no_data") and not a["_meta"]["problems"]
         typ = float(a["nightly_cad"]["typical"]) if usable else None
         e_agent = (typ - real) / real if typ else None
@@ -282,7 +300,7 @@ def gate_a(model: str, limit: int | None, today: str, workers: int = 4) -> dict[
         print(f"{r['id']} {r['name']:<18} {r['tier']:<8} real {real:7.0f}  ours {mine:7.0f} ({e_ours:+.0%})  "
               f"agent {typ if typ else '-':>7} {f'({e_agent:+.0%})' if e_agent is not None else a.get('method', '')[:60]}", flush=True)
     med = lambda xs: statistics.median(abs(x) for x in xs) if xs else None
-    return {"model": model, "trips": len(rows), "agent_answered": len(agent),
+    return {"model": model, "skill": skill_version(), "runs": runs, "trips": len(rows), "agent_answered": len(agent),
             "ours_median_abs": med(ours), "agent_median_abs": med(agent),
             "ours_on_same_trips": med([(o["ours"] - o["real"]) / o["real"] for o in rows_out if o["agent"]]),
             "agent_median_signed": statistics.median(agent) if agent else None,
@@ -296,6 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--model", default=DEFAULT_MODEL)
     g.add_argument("--limit", type=int)
     g.add_argument("--workers", type=int, default=4)
+    g.add_argument("--runs", type=int, default=1, help="ask each question this many times and take the median")
     g.add_argument("--today", default="2026-11-26", help="research date to state (the checks were made 2026-11-26)")
     o = sub.add_parser("one")
     o.add_argument("city"), o.add_argument("country"), o.add_argument("month"), o.add_argument("tier")
@@ -307,8 +326,9 @@ def main(argv: list[str] | None = None) -> int:
         ans["_meta"]["tools"], ans["_meta"]["problems"] = log, check(ans)
         print(json.dumps(ans, indent=1, ensure_ascii=False))
         return 0
-    res = gate_a(args.model, args.limit, args.today, args.workers)
-    out = ROOT / "var" / "research" / f"gate-a-{re.sub(r'[^a-z0-9]+', '-', args.model.lower())}.json"
+    res = gate_a(args.model, args.limit, args.today, args.workers, args.runs)
+    name = f"{re.sub(r'[^a-z0-9]+', '-', args.model.lower())}-{res['skill']}-r{args.runs}"
+    out = ROOT / "var" / "research" / f"gate-a-{name}.json"
     out.write_text(json.dumps(res, indent=1), encoding="utf8")
     print(json.dumps({k: v for k, v in res.items() if k != "rows"}, indent=1))
     return 0

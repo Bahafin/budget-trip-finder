@@ -29,3 +29,15 @@ def test_page_text_drops_scripts_and_tags():
 def test_skill_loads_without_front_matter():
     s = skill_text()
     assert s.startswith("# Hotel price research") and "Never" not in s.split("\n")[0]
+
+
+def test_combined_takes_median_of_usable_runs():
+    from tripfinder.research import combined
+
+    def ans(t):
+        return {"no_data": False, "nightly_cad": {"low": t - 20, "typical": t, "high": t + 40},
+                "sources": [{"url": "https://x", "quote": f"${t} a night"}]}
+
+    out = combined([ans(100), ans(300), ans(140), {"no_data": True, "method": "answer was not JSON"}])
+    assert out["nightly_cad"] == {"low": 120, "typical": 140, "high": 180}
+    assert out["_meta"]["usable_runs"] == 3
