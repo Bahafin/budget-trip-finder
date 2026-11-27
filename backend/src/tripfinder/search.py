@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import sqlite3
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -110,6 +110,16 @@ def load_destinations(conn: sqlite3.Connection, today: date | None = None, origi
         rel = place_levels.get(r["code"], rel)  # a checked per-place level beats the country average
         name, g = ground.get(r["code"], (r["name"], None))
         out.append(DestinationData(r["code"], name, r["country_code"], fares[r["code"]], bands[r["code"]], rel, g))
+    # New finds from the daily anywhere sweep (seen in the last week), after the listed places.
+    listed = {d.code for d in out}
+    since = (today - timedelta(days=7)).isoformat()
+    for r in conn.execute("SELECT * FROM found_places WHERE origin = ? AND last_seen >= ? ORDER BY min_price", (origin, since)):
+        if r["code"] in listed or not fares[r["code"]]:
+            continue
+        lvl = levels.get(r["country_code"])
+        rel = (lvl / canada).quantize(Decimal("0.01")) if lvl and canada else None
+        rel = place_levels.get(r["code"], rel)
+        out.append(DestinationData(r["code"], r["name"], r["country_code"], fares[r["code"]], bands[r["code"]], rel, None, found=True))
     return out
 
 

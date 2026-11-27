@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from tripfinder.db import connect
 from tripfinder.jobs import due_steps
 
-ALL = {"reference", "select", "flights", "hotels", "seasonality"}
+ALL = {"reference", "select", "flights", "discover", "hotels", "seasonality"}
 NOW = datetime(2026, 11, 26, 12, tzinfo=UTC)
 
 
@@ -24,6 +24,7 @@ def _fill(conn):
     conn.execute("INSERT INTO fares VALUES ('YTO','CUN','2027-01-10','2027-01-17',300,'CAD','AC',0,'','2026-11-20','f')")
     conn.execute("INSERT INTO lodging_bands VALUES ('CUN','2027-01','mid',100,150,200,'CAD',30,'liteapi','2026-11-20')")
     conn.execute("INSERT INTO price_index VALUES ('CUN','2027-01-10',200,'f')")
+    conn.execute("INSERT INTO found_places VALUES ('YTO','AUA','Aruba','AW','2026-11-26','2026-11-26',401)")
 
 
 def test_empty_database_runs_everything(tmp_path):
@@ -44,6 +45,7 @@ def test_flights_daily_hotels_and_seasonality_weekly(tmp_path):
     for job in ("reference", "select", "hotels", "seasonality"):
         _log(conn, job, NOW - timedelta(days=3))
     _log(conn, "flights", NOW - timedelta(hours=23))
+    _log(conn, "discover", NOW - timedelta(hours=2))
     assert set(due_steps(conn, NOW)) == {"flights"}
     _log(conn, "hotels", NOW - timedelta(days=7))  # an older run doesn't matter; the latest counts
     assert set(due_steps(conn, NOW)) == {"flights"}
@@ -56,7 +58,7 @@ def test_flights_daily_hotels_and_seasonality_weekly(tmp_path):
 def test_new_destination_list_refreshes_everything_that_depends_on_it(tmp_path):
     conn = _db(tmp_path)
     _fill(conn)
-    for job in ("reference", "flights", "hotels", "seasonality"):
+    for job in ("reference", "flights", "discover", "hotels", "seasonality"):
         _log(conn, job, NOW - timedelta(hours=2))
     _log(conn, "select", NOW - timedelta(days=40))
     assert set(due_steps(conn, NOW)) == {"select", "flights", "hotels", "seasonality"}
@@ -208,3 +210,31 @@ def test_flight_refresh_skips_places_without_an_airport(tmp_path, monkeypatch):
     out = jobs.refresh_flights(conn, load_settings())
     assert out["fares"] == 0
     assert asked.count("XLV") == 1 and "YOW" in asked  # one try for the place without an airport, the rest go on
+
+
+def test_pick_found_keeps_the_cheapest_unlisted_places():
+    from datetime import date
+
+    from tripfinder.jobs import pick_found
+    from tripfinder.providers import RawFare
+
+    d = date(2027, 2, 1)
+    fare = lambda code, price: RawFare(code, d, d, price, "AC", 0, "", d)
+    fares = [fare("CUN", 300), fare("AUA", 450), fare("AUA", 401), fare("BCN", 493), fare("BGW", 200), fare("MIA", 510)]
+    got = pick_found(fares, listed={"CUN", "YTO"}, eligible={"CUN", "AUA", "BCN", "MIA"}, n=2)
+    assert got == {"AUA": 401, "BCN": 493}  # CUN is listed, BGW not eligible (advisory), MIA past the cap
+
+
+def test_new_finds_load_after_the_list_and_drop_when_stale(tmp_path):
+    from datetime import date
+
+    from tripfinder.search import load_destinations
+
+    conn = _db(tmp_path)
+    _fill(conn)
+    conn.execute("INSERT INTO selection VALUES ('YTO','CUN')")
+    conn.execute("INSERT INTO fares VALUES ('YTO','AUA','2027-01-10','2027-01-15',401,'CAD','WS',0,'','2026-11-25','f')")
+    conn.execute("INSERT INTO found_places VALUES ('YTO','NAS','Nassau','BS','2026-11-01','2026-11-10',430)")  # stale
+    ds = load_destinations(conn, date(2026, 11, 26), "YTO")
+    assert [(d.code, d.found) for d in ds] == [("CUN", False), ("AUA", True)]
+    assert ds[1].name == "Aruba" and ds[1].bands == {}  # no hotel sample: the engine uses the country estimate

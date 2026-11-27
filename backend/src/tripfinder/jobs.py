@@ -226,6 +226,61 @@ def refresh_flights(conn: sqlite3.Connection, s: Settings) -> dict[str, int]:
     return {"fares": rows, "history_rows": save_fare_history(conn, today)}
 
 
+FOUND_PER_ORIGIN = 25  # cheapest new finds kept per departure city
+FOUND_KEEP_DAYS = 7  # a find not seen in the sweep for this long drops off the site
+
+
+def pick_found(fares: list[p.RawFare], listed: set[str], eligible: set[str], n: int = FOUND_PER_ORIGIN) -> dict[str, float]:
+    """The n cheapest destinations in an anywhere sweep that are not on the list: code -> cheapest round trip."""
+    cheapest: dict[str, float] = {}
+    for f in fares:
+        if f.destination in eligible and f.destination not in listed:
+            cheapest[f.destination] = min(f.price, cheapest.get(f.destination, f.price))
+    return dict(sorted(cheapest.items(), key=lambda kv: kv[1])[:n])
+
+
+def refresh_discover(conn: sqlite3.Connection, s: Settings) -> dict[str, int]:
+    """The daily anywhere sweep: one bulk fare query per departure city and month (trips inside the month), so cheap
+    places that are not in data/seed/destinations.csv still show up, as labelled "new finds". Their fares are real
+    cached fares; hotels and daily costs fall back to the country-level estimates. Free; about 12-18 calls a day."""
+    meter = Meter(conn, "discover")
+    today = date.today()
+    cities = {c["code"]: c for c in p.fetch_cities(meter)}
+    blocked = {r["country_code"] for r in conn.execute("SELECT country_code FROM advisories WHERE level >= 2")}
+    if not blocked:
+        raise RuntimeError("no advisories loaded: run `refresh reference` first")
+    skip_csv = s.seed_dir / "found_skip.csv"  # places the sweep should never offer (regional airports and the like)
+    skip = {r["code"] for r in csv.DictReader(skip_csv.open(encoding="utf8"))} if skip_csv.exists() else set()
+    eligible = {code for code, c in cities.items()
+                if c.get("coordinates") and c.get("country_code") not in blocked and code not in skip}
+    kept = 0
+    for o in origins(s):
+        so = replace(s, origin=o["code"])
+        listed = {r[0] for r in conn.execute("SELECT code FROM selection WHERE origin = ?", (o["code"],))} | {o["code"]}
+        fares = [f for month in upcoming_months(s.months_ahead) for f in p.fetch_fares(meter, so, month)]
+        found = pick_found(fares, listed, eligible)
+        conn.executemany(
+            "INSERT OR REPLACE INTO fares VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [(o["code"], f.destination, f.depart.isoformat(), f.ret.isoformat(), f.price, s.currency, f.airline,
+              f.transfers, f.link, f.found_on.isoformat(), _now()) for f in fares if f.destination in found],
+        )
+        for code, price in found.items():
+            conn.execute(
+                "INSERT INTO found_places VALUES (?,?,?,?,?,?,?) ON CONFLICT(origin, code) DO UPDATE SET "
+                "last_seen = excluded.last_seen, min_price = excluded.min_price",
+                (o["code"], code, cities[code]["name"], cities[code]["country_code"], today.isoformat(), today.isoformat(), price),
+            )
+        kept += len(found)
+    cutoff = (today - timedelta(days=FOUND_KEEP_DAYS)).isoformat()
+    conn.execute("DELETE FROM found_places WHERE last_seen < ?", (cutoff,))
+    conn.executemany("DELETE FROM found_places WHERE code = ?", [(c,) for c in skip])
+    # A place that has since joined a departure city's list is no longer a "new find" there.
+    conn.execute("DELETE FROM found_places WHERE EXISTS "
+                 "(SELECT 1 FROM selection s WHERE s.origin = found_places.origin AND s.code = found_places.code)")
+    conn.commit()
+    return {"found": kept}
+
+
 def save_fare_history(conn: sqlite3.Connection, today: date) -> int:
     """Keep what today's cache shows: cheapest fare per departure city, destination, month and trip length.
     The fares table only holds the current cache, and this history can't be rebuilt later (PLAN 1.9)."""
@@ -392,6 +447,7 @@ MAX_AGE = {
     "reference": timedelta(days=25),  # World Bank, travel advisories
     "select": timedelta(days=30),  # destination list
     "flights": timedelta(hours=20),  # daily
+    "discover": timedelta(hours=20),  # daily anywhere sweep (new finds)
     "hotels": timedelta(days=6),  # weekly
     "seasonality": timedelta(days=6),  # weekly (paid beta endpoint: about 25 calls a week)
 }
@@ -411,6 +467,7 @@ def due_steps(conn: sqlite3.Connection, now: datetime | None = None, extras: lis
         "reference": any(count(f"SELECT COUNT(*) FROM {t}") == 0 for t in ("advisories", "price_levels", "airlines")),
         "select": count("SELECT COUNT(*) FROM destinations WHERE selected = 1") == 0,
         "flights": count("SELECT COUNT(*) FROM fares") == 0,
+        "discover": count("SELECT COUNT(*) FROM found_places") == 0,
         "hotels": count("SELECT COUNT(*) FROM lodging_bands") == 0,
         "seasonality": count("SELECT COUNT(*) FROM price_index") == 0,
     }
@@ -447,6 +504,7 @@ def refresh_auto(conn: sqlite3.Connection, s: Settings, force: tuple[str, ...] =
         "select": select_destinations,
         "extras": add_extras,
         "flights": refresh_flights,
+        "discover": refresh_discover,
         "hotels": refresh_hotels,
         "seasonality": refresh_seasonality,
     }

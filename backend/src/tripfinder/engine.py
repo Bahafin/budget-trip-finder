@@ -127,6 +127,7 @@ class DestinationData:
     bands: dict[tuple[str, str], LodgingBand] = field(default_factory=dict)  # (month, tier) -> band
     price_level: Decimal | None = None  # destination price level / Canada price level
     ground: Ground | None = None  # set when the place can be reached without flying
+    found: bool = False  # a "new find" from the anywhere sweep: not on the list, hotel and daily costs are rough
 
 
 @dataclass(frozen=True)

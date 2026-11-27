@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS selection (  -- which destinations each departure cit
     origin TEXT NOT NULL, code TEXT NOT NULL,
     PRIMARY KEY (origin, code)
 );
+CREATE TABLE IF NOT EXISTS found_places (  -- "new finds": cheap places from the daily anywhere sweep, not on the list
+    origin TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, country_code TEXT NOT NULL,
+    first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, min_price REAL NOT NULL,
+    PRIMARY KEY (origin, code)
+);
 CREATE TABLE IF NOT EXISTS fares (
     origin TEXT NOT NULL,           -- IATA city code of the departure city
     destination TEXT NOT NULL,

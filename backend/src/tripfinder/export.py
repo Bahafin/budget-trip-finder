@@ -75,6 +75,8 @@ def build_snapshot(conn: sqlite3.Connection, s: Settings, today: date | None = N
                 "name": d.name,
                 "country": d.country_code,
                 "priceLevel": float(d.price_level) if d.price_level is not None else None,
+                # A "new find" from the anywhere sweep: shown with a label; no page, photo or themes yet.
+                **({"found": True} if d.found else {}),
                 **themes.get(d.code, {"themes": [], "bestFor": "", "todo": ""}),
                 # "Check hotels" link; the browser fills {checkin} {checkout} {adults} {children} {rooms}.
                 # Flight search for trips with no cached fare of that length; the browser fills {dep} {ret} {pax}.

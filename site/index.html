@@ -125,6 +125,8 @@
   .fit { position: absolute; top: 12px; left: 12px; z-index: 1; font-size: 13px; font-weight: 700; padding: 5px 10px; border-radius: 999px; }
   .fit.within { background: var(--fit-bg); color: var(--fit-ink); }
   .fit.stretch { background: var(--stretch-bg); color: var(--stretch-ink); }
+  .newfind { position: absolute; top: 12px; right: 12px; z-index: 1; font-size: 13px; font-weight: 700; padding: 5px 10px; border-radius: 999px; background: #fff; color: #1f2a30; }
+  .note.found { border-left: 3px solid #f4a03a; }
   .credit { position: absolute; left: 16px; right: 10px; bottom: 5px; z-index: 1; font-size: 10.5px; line-height: 1.3; text-align: right;
             color: rgb(255 255 255 / 88%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .credit a { color: inherit; }
@@ -377,6 +379,7 @@ function card(p, req, data) {
   fig.append(
     el("span", { class: `fit ${p.fit}`, title: p.fit === "stretch" ? "Fits only if prices land at the low end" : null },
       p.fit === "within" ? "✓ Fits your budget" : "Stretch"),
+    ...(p.dest.found ? [el("span", { class: "newfind", title: "Not on our checked list yet" }, "New find")] : []),
     el("div", { class: "place" }, el("h2", { id: `t-${p.dest.code}` }, p.dest.name),
       el("p", { class: "country" }, country(p.dest.country)), ph ? el("p", {}, ph.tagline) : null),
   );
@@ -438,6 +441,11 @@ function card(p, req, data) {
     notes.append(el("div", { class: "note kbyg" }, icon(ICON_INFO),
       el("span", {}, el("b", {}, `Know before you go (${n.category}): `), `${n.summary} `,
         el("a", { href: n.source_url, target: "_blank", rel: "noopener" }, "Source"))));
+  }
+  if (p.dest.found) {
+    notes.prepend(el("div", { class: "note found" }, icon(ICON_INFO),
+      el("span", {}, el("b", {}, "New find: "), "this place turned up in today's cheapest fares from ", originName,
+        " but isn't on our checked list yet. The flight price is real; the hotel and daily costs are rough estimates from the country's price level, so check the hotel price before you count on it.")));
   }
   if (notes.childElementCount) b.append(notes);
 
