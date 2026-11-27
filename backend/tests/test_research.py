@@ -15,7 +15,9 @@ def test_check_accepts_a_sourced_answer_and_flags_rule_breaks():
     assert check(GOOD) == []
     assert "no sources" in check({**GOOD, "sources": []})
     assert any("order" in p or "hold" in p for p in check({**GOOD, "nightly_cad": {"low": 300, "typical": 200, "high": 280}}))
-    assert any("quote without a number" in p for p in check({**GOOD, "sources": [{"url": "https://x.org", "quote": "pricey"}]}))
+    assert "no source quotes a number" in check({**GOOD, "sources": [{"url": "https://x.org", "quote": "pricey"}]})
+    tax_only = {"url": "https://x.org/tax", "quote": "a lodging tax applies"}
+    assert check({**GOOD, "sources": [*GOOD["sources"], tax_only]}) == []  # a source backing an adjustment may have no number
     assert check({"no_data": True}) == []
 
 

@@ -64,11 +64,22 @@ def skill_text() -> str:
 
 # ---- Tools ------------------------------------------------------------------------------------------------
 
-def _post(url: str, body: dict, headers: dict[str, str], timeout: int = 120) -> dict:
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", "Accept": "application/json", **headers})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+def _post(url: str, body: dict, headers: dict[str, str], timeout: int = 120, tries: int = 3) -> dict:
+    """POST JSON; retries timeouts, rate limits (429) and server errors with a growing pause."""
+    for attempt in range(tries):
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Accept": "application/json", **headers})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503, 504) or attempt == tries - 1:
+                raise
+        except (TimeoutError, urllib.error.URLError, ConnectionError):
+            if attempt == tries - 1:
+                raise
+        time.sleep(20 * (attempt + 1))
+    raise RuntimeError("unreachable")
 
 
 def web_search(query: str, k: dict[str, str]) -> str:
@@ -145,7 +156,7 @@ def ask(city: str, country: str, month: str, tier: str, model: str = DEFAULT_MOD
     calls = 0
     for step in range(MAX_STEPS):
         last = step == MAX_STEPS - 1
-        body = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": 4096}
+        body = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": 12000}
         if not last:
             body |= {"tools": TOOLS, "tool_choice": "auto"}
         else:
@@ -156,6 +167,12 @@ def ask(city: str, country: str, month: str, tier: str, model: str = DEFAULT_MOD
         messages.append({k2: v for k2, v in msg.items() if k2 in ("role", "content", "tool_calls") and v is not None})
         if not tool_calls:
             answer = parse_answer(msg.get("content") or "")
+            if answer.get("method", "").startswith("answer") and answer.get("no_data"):  # not valid JSON: ask once more
+                messages.append({"role": "user", "content": "That wasn't valid JSON. Reply with the JSON answer only, "
+                                 "at most 4 sources, quotes under 30 words."})
+                resp = _post(NIM_URL, {"model": model, "messages": messages, "temperature": 0, "max_tokens": 12000},
+                             {"Authorization": f"Bearer {k['nvidia']}"}, timeout=300)
+                answer = parse_answer(resp["choices"][0]["message"].get("content") or "")
             answer["_meta"] = {"model": model, "steps": step + 1, "tool_calls": calls, "today": today}
             return answer
         for tc in tool_calls:
@@ -173,6 +190,7 @@ def ask(city: str, country: str, month: str, tier: str, model: str = DEFAULT_MOD
                 result = f"error: unknown tool {name}"
             if log is not None:
                 log.append({"tool": name, "arg": arg, "chars": len(result)})
+            print(f"  step {step + 1}: {name} {str(arg)[:90]} -> {len(result)} chars", file=sys.stderr, flush=True)
             messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": result})
     return {"no_data": True, "method": "no answer within the step limit", "_meta": {"model": model, "tool_calls": calls}}
 
@@ -206,8 +224,9 @@ def check(answer: dict[str, Any]) -> list[str]:
     for s in srcs:
         if not str(s.get("url", "")).startswith("http"):
             problems.append("source without a url")
-        if not re.search(r"\d", str(s.get("quote", ""))):
-            problems.append(f"quote without a number: {s.get('url')}")
+    # Some sources only back an adjustment (a tax rule, peak dates); at least one must quote an actual number.
+    if srcs and not any(re.search(r"\d", str(s.get("quote", ""))) for s in srcs):
+        problems.append("no source quotes a number")
     return problems
 
 
@@ -224,6 +243,8 @@ def cached(city: str, country: str, month: str, tier: str, model: str, today: st
         ans = ask(city, country, month, tier, model, today, log)
     except urllib.error.HTTPError as e:
         ans = {"no_data": True, "method": f"API error HTTP {e.code}: {e.read()[:300].decode('utf8', 'replace')}", "_meta": {"model": model}}
+    except (TimeoutError, urllib.error.URLError, ConnectionError) as e:
+        ans = {"no_data": True, "method": f"API error {type(e).__name__}", "_meta": {"model": model}}
     ans.setdefault("_meta", {}).update({"seconds": round(time.time() - t0), "tools": log, "problems": check(ans)})
     if not str(ans.get("method", "")).startswith("API error"):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,10 +252,15 @@ def cached(city: str, country: str, month: str, tier: str, model: str, today: st
     return ans
 
 
-def gate_a(model: str, limit: int | None, today: str) -> dict[str, Any]:
+def gate_a(model: str, limit: int | None, today: str, workers: int = 4) -> dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor
+
     rows = [r for r in csv.DictReader(SHEET.open(encoding="utf8")) if r["real_hotel_night"]]
     if limit:
         rows = rows[:limit]
+    todo = sorted({(r["name"], r["country"], r["depart"][:7], r["tier"]) for r in rows})
+    with ThreadPoolExecutor(workers) as pool:  # research first, a few at a time (answers are cached)
+        list(pool.map(lambda q: cached(*q, model, today), todo))
     ours, agent, rows_out = [], [], []
     for r in rows:
         real = float(r["real_hotel_night"])
@@ -242,7 +268,8 @@ def gate_a(model: str, limit: int | None, today: str) -> dict[str, Any]:
         mine = float(r["hotel_night_expected"])
         e_ours = (mine - real) / real
         ours.append(e_ours)
-        usable = not a.get("no_data") and not a["_meta"].get("problems")
+        a["_meta"]["problems"] = check(a)  # rules may have changed since the answer was cached
+        usable = not a.get("no_data") and not a["_meta"]["problems"]
         typ = float(a["nightly_cad"]["typical"]) if usable else None
         e_agent = (typ - real) / real if typ else None
         if e_agent is not None:
@@ -268,6 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     g = sub.add_parser("gate-a")
     g.add_argument("--model", default=DEFAULT_MODEL)
     g.add_argument("--limit", type=int)
+    g.add_argument("--workers", type=int, default=4)
     g.add_argument("--today", default="2026-11-26", help="research date to state (the checks were made 2026-11-26)")
     o = sub.add_parser("one")
     o.add_argument("city"), o.add_argument("country"), o.add_argument("month"), o.add_argument("tier")
@@ -279,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         ans["_meta"]["tools"], ans["_meta"]["problems"] = log, check(ans)
         print(json.dumps(ans, indent=1, ensure_ascii=False))
         return 0
-    res = gate_a(args.model, args.limit, args.today)
+    res = gate_a(args.model, args.limit, args.today, args.workers)
     out = ROOT / "var" / "research" / f"gate-a-{re.sub(r'[^a-z0-9]+', '-', args.model.lower())}.json"
     out.write_text(json.dumps(res, indent=1), encoding="utf8")
     print(json.dumps({k: v for k, v in res.items() if k != "rows"}, indent=1))
