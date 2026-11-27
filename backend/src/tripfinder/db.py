@@ -50,6 +50,13 @@ CREATE TABLE IF NOT EXISTS hotel_prices (
     fetched_at TEXT NOT NULL,
     PRIMARY KEY (destination, checkin, hotel_id)
 );
+CREATE TABLE IF NOT EXISTS research_bands (  -- hotel price research agent (research.py): one answer per place and tier
+    destination TEXT NOT NULL, tier TEXT NOT NULL, month TEXT NOT NULL,  -- month = the month the question asked about
+    nightly_low REAL, nightly_typical REAL, nightly_high REAL,  -- CAD; NULL when the answer was unusable or "no data"
+    confidence TEXT, sources TEXT NOT NULL, method TEXT, skill TEXT NOT NULL, model TEXT NOT NULL,
+    asked_on TEXT NOT NULL, searches INTEGER NOT NULL,
+    PRIMARY KEY (destination, tier)
+);
 CREATE TABLE IF NOT EXISTS lodging_bands (
     destination TEXT NOT NULL, month TEXT NOT NULL, tier TEXT NOT NULL,
     nightly_low REAL NOT NULL, nightly_mid REAL NOT NULL, nightly_high REAL NOT NULL,

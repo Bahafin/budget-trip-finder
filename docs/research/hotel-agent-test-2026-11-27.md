@@ -71,4 +71,21 @@ The runner now caches answers per skill version and can ask each question severa
   - **New misses on the low side:** Punta Cana 4-star (-49%) and Frankfurt 5-star (-49%).
 - **Caution: tuned on the test.** The skill was tightened by looking at these same 50 trips, so 19% flatters it a little. Before relying on it, check it on fresh trips (Gate A 2.4b with new dates would do).
 - **Speed:** NIM's free tier was slow today, at about 10 minutes per question with 8 at a time. A monthly run of about 360 questions would take most of a day in the background, which is still fine.
-- **Still running:** two more answers per question, for the median-of-three score.
+- **Median of three: paused.** The extra runs were stopped part way on 2026-11-27 (see "Search cost" below); the answers so far are cached, so it can resume.
+
+## Search cost (found 2026-11-27)
+
+The agent used a median of **19 web searches per answer**. The Tavily account's plan allows 1,500 searches a month. By the time the run was stopped, it had used 4,283: 2,783 of them were billed pay-as-you-go, about $22 at Tavily's usual $0.008 a search.
+
+So the version that feeds the site (`refresh research`, below) is built around the allowance:
+- **8 searches per question**, then the agent must answer from the pages it has. Page reads are free. This cap is untested: the 19% above used about 19 searches.
+- **4 questions a day, at most.** Before each run it reads Tavily's own usage counter and asks only what fits in what's left of the plan, so it never goes into pay-as-you-go.
+
+## On the site (built 2026-11-27)
+
+- **What is asked:** `refresh research` (part of the daily `refresh auto`) asks about one month per place and comfort level, the middle month of the window. Mid tier comes first for every place, then budget, then 5-star. Listed places come before new finds that have shown up in the sweep for 3 or more days. An answer is asked again after 45 days, or when its month has passed.
+- **How it is used:** where there is a LiteAPI sample, the band is the average of the sample and the agent (14% in the test). Other months follow the sample's own month-to-month shape. A place with no sample, such as a new find, uses the agent alone instead of the country-level guess.
+- **What the site says:** "Sampled and researched rates" or "Researched hotel rates", with the agent's sources linked under "How we estimated this". A new find with a researched hotel says so in its note.
+- **Checked on a database copy** loaded with the 39 usable answers from this test: 106 bands blended and 3 researched-only. The browser engine matches Python (8/8). For example, Chicago 5-star in December went from $580 to $884 (real price $846).
+- **Pace:** 45 listed places × 3 comfort levels is 135 questions. At 4 a day, the first pass takes about 5 weeks, and it pauses for the rest of a month once the plan allowance is used up.
+

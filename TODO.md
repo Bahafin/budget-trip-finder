@@ -20,6 +20,8 @@ Things only you can do: accounts, terms, payments, legal and decisions. The buil
 - [ ] **Generate new API keys.** The Travelpayouts token, Duffel test token and LiteAPI sandbox key were pasted in chat. Put the new ones in `.env` (and later in the GitHub secrets).
 - [ ] **Spot-check the ground trip prices** in `data/seed/ground.csv` (added 2026-11-26, from memory of typical "from" fares, so rough): for a few rows, look up a VIA Rail / GO / Amtrak / BC Ferries Connector fare about a month out and tell me what you see. Also: which Whistler bus to link (the row has a fare but no link), and is there a Montreal to Mont-Tremblant bus worth listing (car only now)?
 - [x] **Tester feedback** (done 2026-11-26 without a form): every trip card has "Was this price right?", which opens an email to hello@farenoughtrips.com with the trip and our figures filled in. If you'd rather collect answers in a form, send me its link and I'll switch it (one line).
+- [ ] **Tavily billed pay-as-you-go** (found 2026-11-27). The hotel agent test used 4,283 searches against the plan's 1,500, so about 2,783 were billed (roughly $22 at $0.008 a search). Check the bill at app.tavily.com, and if you'd rather it could never happen again, turn off pay-as-you-go there. The daily job now stays inside the plan on its own.
+- [ ] **Add two GitHub secrets for hotel research** (repo Settings → Secrets and variables → Actions): `NVIDIA_API_KEY` and `TAVILY_API_KEY`, the same values as in `.env`. Without them the daily run skips the research step and the site keeps using the sampled hotel prices alone.
 - [ ] **Pick 5-10 testers** and send them the link once Stage 1 is done.
 
 ## Soon (unblocks Stage 2: Gate A)

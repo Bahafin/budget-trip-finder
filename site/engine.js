@@ -104,16 +104,25 @@ function nearestBand(dest, month, tier) {
   return dest.bandMap.get(`${best}|${tier}`);
 }
 
+// Confidence label and source line for a hotel band (engine.py _band_label must match).
+function bandLabel(band, age) {
+  if (band.source === "liteapi") return [`sampled (${age}d)`, `from ${band.n} hotel prices`];
+  if (band.source === "blend") return [`sampled+researched (${age}d)`, `average of ${band.n} hotel prices and public price research`];
+  if (band.source === "research") return [`researched (${age}d)`, "from public price research"];
+  return ["estimated", `from ${band.n} hotel prices`];
+}
+
 function lodgingComponent(dest, req, nights, month, today, C, season = 1) {
   const rooms = roomsNeeded(req.adults, req.children);
   const band = dest.bandMap.get(`${month}|${req.tier}`) || nearestBand(dest, month, req.tier);
   if (band) {
     const age = Math.max(0, daysBetween(band.asOf, today));
+    const [confidence, from] = bandLabel(band, age);
     return {
       name: "lodging",
       ...scale({ low: band.low, expected: band.mid, high: band.high }, rooms * nights * season),
-      confidence: band.source === "liteapi" ? `sampled (${age}d)` : "estimated",
-      detail: `${rooms} room(s) x ${nights} nights, ${req.tier} tier, from ${band.n} hotel prices` +
+      confidence,
+      detail: `${rooms} room(s) x ${nights} nights, ${req.tier} tier, ${from}` +
         (season !== 1 ? `, dates priced x${season.toFixed(2)} vs sample dates` : ""),
     };
   }

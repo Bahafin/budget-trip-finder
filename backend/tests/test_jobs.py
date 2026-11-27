@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from tripfinder.db import connect
 from tripfinder.jobs import due_steps
 
-ALL = {"reference", "select", "flights", "discover", "hotels", "seasonality"}
+ALL = {"reference", "select", "flights", "discover", "hotels", "seasonality", "research"}
 NOW = datetime(2026, 11, 26, 12, tzinfo=UTC)
 
 
@@ -25,6 +25,7 @@ def _fill(conn):
     conn.execute("INSERT INTO lodging_bands VALUES ('CUN','2027-01','mid',100,150,200,'CAD',30,'liteapi','2026-11-20')")
     conn.execute("INSERT INTO price_index VALUES ('CUN','2027-01-10',200,'f')")
     conn.execute("INSERT INTO found_places VALUES ('YTO','AUA','Aruba','AW','2026-11-26','2026-11-26',401)")
+    conn.execute("INSERT INTO research_bands VALUES ('CUN','mid','2027-01',120,160,210,'medium','[]','m','s','x','2026-11-26',5)")
 
 
 def test_empty_database_runs_everything(tmp_path):

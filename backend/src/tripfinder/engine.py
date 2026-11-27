@@ -212,6 +212,17 @@ def flight_component(fares: list[Fare], req: TripRequest, nights: int, month: st
     return Component("flights", per_person * req.travellers, confidence, detail), best
 
 
+def _band_label(band: LodgingBand, age: int) -> tuple[str, str]:
+    """Confidence label and source line for a hotel band (site/engine.js bandLabel must match)."""
+    if band.source == "liteapi":
+        return f"sampled ({age}d)", f"from {band.sample_size} hotel prices"
+    if band.source == "blend":
+        return f"sampled+researched ({age}d)", f"average of {band.sample_size} hotel prices and public price research"
+    if band.source == "research":
+        return f"researched ({age}d)", "from public price research"
+    return "estimated", f"from {band.sample_size} hotel prices"
+
+
 def lodging_component(
     dest: DestinationData, req: TripRequest, nights: int, month: str, today: date, season: Decimal = Decimal(1)
 ) -> Component:
@@ -219,8 +230,8 @@ def lodging_component(
     band = dest.bands.get((month, req.tier)) or _nearest_band(dest, month, req.tier)
     if band is not None:
         age = max(0, (today - band.as_of).days)
-        label = f"sampled ({age}d)" if band.source == "liteapi" else "estimated"
-        detail = f"{rooms} room(s) x {nights} nights, {req.tier} tier, from {band.sample_size} hotel prices"
+        label, detail = _band_label(band, age)
+        detail = f"{rooms} room(s) x {nights} nights, {req.tier} tier, {detail}"
         if season != 1:
             detail += f", dates priced x{season:.2f} vs sample dates"
         return Component("lodging", band.nightly * (rooms * nights) * season, label, detail)

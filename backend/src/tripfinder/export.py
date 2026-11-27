@@ -67,6 +67,10 @@ def build_snapshot(conn: sqlite3.Connection, s: Settings, today: date | None = N
     notes = {c: v for c, v in load_notes(s.seed_dir).items() if c in countries}
     airlines = {r["code"]: r["name"] for r in conn.execute("SELECT * FROM airlines")}
     themes = load_themes(s.seed_dir)
+    # The research agent's sources per destination and tier, shown under "How we estimated this".
+    research: dict[str, dict[str, list]] = {}
+    for r in conn.execute("SELECT destination, tier, sources, asked_on FROM research_bands WHERE nightly_typical IS NOT NULL"):
+        research.setdefault(r["destination"], {})[r["tier"]] = {"asked": r["asked_on"], "sources": json.loads(r["sources"])}
     out_dests = []
     for d in dests:
         out_dests.append(
@@ -78,6 +82,7 @@ def build_snapshot(conn: sqlite3.Connection, s: Settings, today: date | None = N
                 # A "new find" from the anywhere sweep: shown with a label; no page, photo or themes yet.
                 **({"found": True} if d.found else {}),
                 **themes.get(d.code, {"themes": [], "bestFor": "", "todo": ""}),
+                **({"hotelResearch": research[d.code]} if d.code in research else {}),
                 # "Check hotels" link; the browser fills {checkin} {checkout} {adults} {children} {rooms}.
                 # Flight search for trips with no cached fare of that length; the browser fills {dep} {ret} {pax}.
                 "flightSearch": flight_search_link(s, d.code, origin["code"]),

@@ -339,6 +339,12 @@ def conf_text(c: str) -> str:
     if c.startswith("sampled ("):
         n = c[9:-2]
         return f"sampled hotel prices, {n} day{'' if n == '1' else 's'} old"
+    if c.startswith("sampled+researched ("):
+        n = c[20:-2]
+        return f"sampled and researched hotel prices, {n} day{'' if n == '1' else 's'} old"
+    if c.startswith("researched ("):
+        n = c[12:-2]
+        return f"researched hotel prices, {n} day{'' if n == '1' else 's'} old"
     return "estimate"
 
 
@@ -506,13 +512,24 @@ def method_list(fmt: Fmt, pkgs: dict[str, Package]) -> str:
     return method_tail(fmt, pkgs, items)
 
 
+def hotel_source(lod) -> str:
+    """Where a hotel figure came from, in words, from the lodging component's label and detail."""
+    if lod.confidence.startswith("sampled ("):
+        return f"median of {lod.detail.split('from ')[1].split(' ')[0]} hotels sampled"
+    if lod.confidence.startswith("sampled+researched ("):
+        n = lod.detail.split("average of ")[1].split(" ")[0]
+        return f"average of {n} hotels sampled and public price research"
+    if lod.confidence.startswith("researched ("):
+        return "public price research (a booking-site average and hotel prices, with sources)"
+    return "no hotel sample; scaled Canadian average"
+
+
 def method_tail(fmt: Fmt, pkgs: dict[str, Package], items: list[str]) -> str:
     for t, p in pkgs.items():
         lod = p.components[1]
         level = p.destination.price_level if p.destination.price_level is not None else Decimal(1)
         per_day = Money.of(DAILY_BASE_CAD[t]) * level
-        n_hotels = lod.detail.split("from ")[1].split(" ")[0] if "from " in lod.detail else ""
-        source = f"median of {n_hotels} hotels sampled" if n_hotels else "no hotel sample; scaled Canadian average"
+        source = hotel_source(lod)
         items.append(f"<li><b>{esc(TIER_LABEL[t])}:</b> {esc(source)}, {esc(conf_text(lod.confidence).split(', ')[-1])}. "
                      f"Day-to-day: {fmt.amt(per_day)} per adult per day.</li>")
     return '<ul class="method">' + "".join(items) + "</ul>"

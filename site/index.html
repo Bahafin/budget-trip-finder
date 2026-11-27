@@ -310,6 +310,8 @@ function confText(c) {
   let m;
   if ((m = c.match(/^cached \((\d+)d\)$/))) return `Cached fare, ${m[1]} day${m[1] === "1" ? "" : "s"} old`;
   if ((m = c.match(/^sampled \((\d+)d\)$/))) return `Sampled hotel rates, ${m[1]} day${m[1] === "1" ? "" : "s"} old`;
+  if ((m = c.match(/^sampled\+researched \((\d+)d\)$/))) return `Sampled and researched rates, ${m[1]} day${m[1] === "1" ? "" : "s"} old`;
+  if ((m = c.match(/^researched \((\d+)d\)$/))) return `Researched hotel rates, ${m[1]} day${m[1] === "1" ? "" : "s"} old`;
   if (c === "live") return "Live price";
   if (c === "estimated") return "Estimate";
   return c;
@@ -425,7 +427,12 @@ function card(p, req, data) {
       el("span", { class: "conf" }, el("i", { title: `Confidence: ${comp.confidence}` }, confText(comp.confidence)),
         `${money(comp.low)} – ${money(comp.high)}`),
     ));
-    how.append(el("li", {}, `${name}: ${comp.detail}`));
+    const research = comp.name === "lodging" && /researched/.test(comp.confidence) && p.dest.hotelResearch?.[req.tier];
+    how.append(el("li", {}, `${name}: ${comp.detail}`, ...(research ? [
+      ` (checked ${research.asked}; sources: `,
+      ...research.sources.slice(0, 4).flatMap((s, i) => [i ? ", " : "",
+        el("a", { href: s.url, target: "_blank", rel: "noopener nofollow" }, s.title || new URL(s.url).hostname)]),
+      ")"] : [])));
   }
   incl.append(stack, rows, el("details", {}, el("summary", {}, "How we estimated this"), how));
   b.append(incl);
@@ -443,9 +450,12 @@ function card(p, req, data) {
         el("a", { href: n.source_url, target: "_blank", rel: "noopener" }, "Source"))));
   }
   if (p.dest.found) {
+    const researched = /researched/.test(p.components.find((c) => c.name === "lodging")?.confidence || "");
     notes.prepend(el("div", { class: "note found" }, icon(ICON_INFO),
       el("span", {}, el("b", {}, "New find: "), "this place turned up in today's cheapest fares from ", originName,
-        " but isn't on our checked list yet. The flight price is real; the hotel and daily costs are rough estimates from the country's price level, so check the hotel price before you count on it.")));
+        " but isn't on our checked list yet. The flight price is real; ", researched
+          ? "the hotel price comes from public price research (sources under How we estimated this) and daily costs are a rough estimate from the country's price level."
+          : "the hotel and daily costs are rough estimates from the country's price level, so check the hotel price before you count on it.")));
   }
   if (notes.childElementCount) b.append(notes);
 

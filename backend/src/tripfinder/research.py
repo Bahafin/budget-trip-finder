@@ -6,7 +6,8 @@ skill (.claude/skills/hotel-price-research/SKILL.md) with two tools, web search 
     python -m tripfinder.research one Cancun MX 2027-01 mid         # one question, prints the JSON
 
 Keys in the repo-root .env: NVIDIA_API_KEY (build.nvidia.com), TAVILY_API_KEY (tavily.com). Answers are cached
-in var/research/hotels/ so a rerun only asks what's new. Nothing here feeds the site yet: this is the test.
+in var/research/hotels/ so a rerun only asks what's new. The site uses answers through `refresh research`
+(jobs.refresh_research), which stays inside Tavily's monthly plan allowance (see plan_searches_left).
 """
 
 from __future__ import annotations
@@ -143,8 +144,21 @@ def read_page(url: str) -> str:
 
 # ---- Agent loop -------------------------------------------------------------------------------------------
 
+def plan_searches_left(k: dict[str, str] | None = None) -> int | None:
+    """Searches left in this month's Tavily plan allowance (Tavily's own counter; reading it is free). Past the
+    allowance Tavily bills pay-as-you-go, which the scheduled job never uses. None when the counter can't be read."""
+    k = k or keys()
+    try:
+        req = urllib.request.Request("https://api.tavily.com/usage", headers={"Authorization": f"Bearer {k['tavily']}"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            acct = json.load(r).get("account") or {}
+        return int(acct["plan_limit"]) - int(acct["plan_usage"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def ask(city: str, country: str, month: str, tier: str, model: str = DEFAULT_MODEL, today: str | None = None,
-        log: list | None = None) -> dict[str, Any]:
+        log: list | None = None, max_searches: int | None = None) -> dict[str, Any]:
     k = keys()
     if not k["nvidia"] or not k["tavily"]:
         raise SystemExit("NVIDIA_API_KEY and TAVILY_API_KEY must be set in .env")
@@ -153,7 +167,7 @@ def ask(city: str, country: str, month: str, tier: str, model: str = DEFAULT_MOD
         {"role": "system", "content": skill_text()},
         {"role": "user", "content": json.dumps({"city": city, "country": country, "month": month, "tier": tier, "today": today})},
     ]
-    calls = 0
+    calls = searches = 0
     for step in range(MAX_STEPS):
         last = step == MAX_STEPS - 1
         body = {"model": model, "messages": messages, "temperature": 0.2, "max_tokens": 12000}
@@ -182,7 +196,11 @@ def ask(city: str, country: str, month: str, tier: str, model: str = DEFAULT_MOD
                 arg = json.loads(tc["function"].get("arguments") or "{}")
             except json.JSONDecodeError:
                 arg = {}
-            if name == "web_search":
+            if name == "web_search" and max_searches is not None and searches >= max_searches:
+                result = ("search limit reached for this question: read pages from the results you already have, "
+                          "or give your JSON answer")
+            elif name == "web_search":
+                searches += 1
                 result = web_search(str(arg.get("query", "")), k)
             elif name == "read_page":
                 result = read_page(str(arg.get("url", "")))
@@ -236,7 +254,8 @@ def skill_version() -> str:
     return hashlib.sha1(skill_text().encode()).hexdigest()[:8]
 
 
-def cached(city: str, country: str, month: str, tier: str, model: str, today: str, run: int = 0) -> dict[str, Any]:
+def cached(city: str, country: str, month: str, tier: str, model: str, today: str, run: int = 0,
+           max_searches: int | None = None) -> dict[str, Any]:
     """One answer per (question, model, skill version, run number); a changed skill asks afresh."""
     key = hashlib.sha1(f"{model}|{city}|{country}|{month}|{tier}".encode()).hexdigest()[:16]
     path = CACHE / skill_version() / f"{month}-{tier}-{re.sub(r'[^a-z]+', '-', city.lower())}-{key}-r{run}.json"
@@ -245,7 +264,7 @@ def cached(city: str, country: str, month: str, tier: str, model: str, today: st
     log: list = []
     t0 = time.time()
     try:
-        ans = ask(city, country, month, tier, model, today, log)
+        ans = ask(city, country, month, tier, model, today, log, max_searches)
     except urllib.error.HTTPError as e:
         ans = {"no_data": True, "method": f"API error HTTP {e.code}: {e.read()[:300].decode('utf8', 'replace')}", "_meta": {"model": model}}
     except (TimeoutError, urllib.error.URLError, ConnectionError) as e:

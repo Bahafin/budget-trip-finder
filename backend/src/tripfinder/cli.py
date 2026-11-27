@@ -1,7 +1,7 @@
 """Command line: python -m tripfinder <command>.
 
   select              pick launch destinations from flight coverage
-  refresh [what]      refresh reference | flights | discover | hotels | all
+  refresh [what]      refresh reference | flights | discover | hotels | research | all
   search ...          ranked packages for a budget
   costs               what keeping the data fresh costs (from the api_calls log)
   serve               local web page on http://127.0.0.1:8000
@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("select")
     r = sub.add_parser("refresh")
-    r.add_argument("what", choices=["reference", "flights", "discover", "hotels", "all", "auto"], default="all", nargs="?")
+    r.add_argument("what", choices=["reference", "flights", "discover", "hotels", "research", "all", "auto"], default="all", nargs="?")
     r.add_argument("--only", help="comma-separated destination codes (hotels only)")
     r.add_argument("--force", default="", help="auto: comma-separated steps to run even if fresh (reference,select,flights,hotels)")
     s = sub.add_parser("search")
@@ -111,6 +111,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = jobs.refresh_hotels(conn, settings, only=args.only.split(","))
             else:
                 result = getattr(jobs, f"refresh_{step}")(conn, settings)
+            if step == "research":  # answers reach the hotel bands right away
+                result["bands"] = jobs.rebuild_bands(conn)
             print(f"{step}: {result} in {time.monotonic() - t:.0f}s")
     elif args.cmd == "search":
         req = TripRequest(Money.of(args.budget), args.adults, args.children, args.month, args.nights, args.tier, args.sort)
