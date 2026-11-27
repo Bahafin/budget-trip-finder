@@ -94,7 +94,7 @@ caption { caption-side: bottom; text-align: left; font-size: 13px; color: var(--
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow);
         display: flex; flex-direction: column; }
 .card .photo { position: relative; aspect-ratio: 16 / 9; margin: 0; background: linear-gradient(135deg, #1f6f78, #f4a03a); }
-.card .photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.card .photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .card .credit { position: absolute; right: 8px; bottom: 4px; left: 8px; text-align: right; font-size: 10.5px; color: #fff;
                 text-shadow: 0 1px 4px rgb(0 0 0 / 70%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .credit a { color: inherit; }
@@ -109,7 +109,7 @@ caption { caption-side: bottom; text-align: left; font-size: 13px; color: var(--
 .tiles { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .tile { position: relative; display: block; border-radius: 14px; overflow: hidden; aspect-ratio: 4 / 3; background: linear-gradient(135deg, #1f6f78, #f4a03a);
         color: #fff; text-decoration: none; }
-.tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .tile span { position: absolute; inset: auto 0 0 0; padding: 30px 12px 10px; font-size: 14px;
              background: linear-gradient(180deg, transparent, rgb(0 0 0 / 75%)); }
 .tile b { display: block; font: 800 20px/1.1 var(--font-display); }
