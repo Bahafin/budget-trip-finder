@@ -4,7 +4,7 @@ from pathlib import Path
 from tripfinder.config import Settings
 from tripfinder.links import aviasales_page, flight_link, flight_search_link, hotel_link
 
-S = Settings("tok", "809658", "key", Path("x.db"), Path("seed"))
+S = Settings("tok", "809658", Path("x.db"), Path("seed"))
 
 
 def _q(url):

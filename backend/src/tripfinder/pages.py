@@ -36,6 +36,7 @@ from .engine import (
     DestinationData,
     Fare,
     Ground,
+    HotelModel,
     LodgingBand,
     Package,
     TripRequest,
@@ -120,7 +121,7 @@ def load_snapshot(path: Path) -> Snapshot:
     today = date.fromisoformat(raw["today"])
     dests, hotel, flight_search = [], {}, {}
     for d in raw["destinations"]:
-        if d.get("found"):  # new finds from the anywhere sweep get no page until they join the list
+        if d.get("found") or d.get("rough"):  # new finds and rough places (no cached fares) get no page
             continue
         fares = [
             Fare(
@@ -138,10 +139,15 @@ def load_snapshot(path: Path) -> Snapshot:
             for b in d["bands"]
         }
         level = Decimal(str(d["priceLevel"])) if d.get("priceLevel") is not None else None
-        dests.append(DestinationData(d["code"], d["name"], d["country"], fares, bands, level, ground_of(d.get("ground"))))
+        dests.append(DestinationData(d["code"], d["name"], d["country"], fares, bands, level, ground_of(d.get("ground")),
+                                     hotel_model=hotel_model_of(raw["constants"].get("hotelModel"))))
         hotel[d["code"]] = d.get("hotel")
         flight_search[d["code"]] = d.get("flightSearch") or ""
     return Snapshot(today, raw["generatedAt"], raw["constants"], dests, hotel, flight_search, raw.get("advisories", {}), raw.get("notes", {}))
+
+
+def hotel_model_of(m: dict[str, Any] | None) -> HotelModel | None:
+    return None if not m else HotelModel(m["alpha"], m["gamma"], m["low"], m["high"], m["n"])
 
 
 def ground_of(g: dict[str, Any] | None) -> Ground | None:
@@ -521,7 +527,9 @@ def hotel_source(lod) -> str:
         return f"average of {n} hotels sampled and public price research"
     if lod.confidence.startswith("researched ("):
         return "public price research (a booking-site average and hotel prices, with sources)"
-    return "no hotel sample; scaled Canadian average"
+    if "researched prices" in lod.detail:
+        return "estimated from the country's price level and the places we have researched"
+    return "no hotel research; scaled Canadian average"
 
 
 def method_tail(fmt: Fmt, pkgs: dict[str, Package], items: list[str]) -> str:
@@ -642,8 +650,8 @@ class Builder:
             return False, f"{len(fares)} fares (< {GATE_MONTH_FARES})"
         if not by_ground and not any(GATE_MONTH_WEEK[0] <= f.nights <= GATE_MONTH_WEEK[1] for f in fares):
             return False, "no fare about a week long"
-        if band is None or band.sample_size < GATE_MONTH_BAND_N:
-            return False, f"mid hotel sample {band.sample_size if band else 0} (< {GATE_MONTH_BAND_N})"
+        if band is None or (band.source != "research" and band.sample_size < GATE_MONTH_BAND_N):
+            return False, "no mid-range hotel research for this place"
         return True, ""
 
     # Destination hub
@@ -920,7 +928,7 @@ class Builder:
             f"<li><b>Who:</b> {ADULTS} adults, one room.</li><li><b>Trip length:</b> for each destination, the longest trip (3–14 nights) "
             f"that fits at the cheapest {esc(month_label(month))} dates we had, otherwise the closest.</li>"
             "<li><b>Flights:</b> cheapest cached return fare for those dates, plus a margin.</li>"
-            "<li><b>Hotels:</b> a sample of real hotel prices for the month, by comfort level.</li>"
+            "<li><b>Hotels:</b> public price research for the place and comfort level, or a model of price levels where there is none.</li>"
             "<li><b>Day-to-day:</b> our estimate from each country's price level compared with Canada.</li></ul></section>"),
             INCLUDED, self.how_sure(path), finder_link(path, {"budget": budget, "adults": ADULTS, "month": month, "tier": "mid"}), signup_box(f"trips under {budget_amt(budget)} from {esc(ORIGIN_NAME)}"),
         ]
@@ -1071,8 +1079,8 @@ class Builder:
     def how_sure(self, path: str, d: DestinationData | None = None) -> str:
         out = [('<section class="box"><h2>How sure are these numbers?</h2>'
                "<p>Flights come from cached fares: prices other travellers saw in recent searches, so the price you find can differ. "
-               "We add a margin above the cached fare for the expected figure and more for the high one. Hotel prices are a sample "
-               "of real rates for the same month, adjusted for busy dates. Day-to-day spending is our estimate from each country's "
+               "We add a margin above the cached fare for the expected figure and more for the high one. Hotel prices come from "
+               "public price research (booking-site averages for the star level) or, where a place has none, a model of price levels. Day-to-day spending is our estimate from each country's "
                "price level compared with Canada (World Bank data), and it's the least checked part.</p>")]
         c = self.checks
         if c:
@@ -1119,7 +1127,7 @@ class Builder:
                        f"{esc(month_label(cheap))} is the cheapest: about {f.amt(same_tier[cheap].total.expected)} for "
                        f"{same_tier[cheap].nights} nights with a {TIER_SHORT[tier]} hotel. {esc(month_label(dear))} is the most "
                        f"expensive, at about {f.amt(same_tier[dear].total.expected)} for {same_tier[dear].nights} nights. "
-                       + ("Our hotel samples only reach a few months ahead, so later months aren't here yet." if ground
+                       + ("Rail, bus and car trips are priced a few months ahead, so later months aren't here yet." if ground
                         else "Cached fares only reach about three months ahead, so later months aren't here yet."))))
         fares = [x for x in d.fares if 3 <= x.nights <= 14]
         if fares:
@@ -1152,10 +1160,12 @@ class Builder:
             "searches, each with the date it was seen. For a trip, we take the cheapest cached fare for the dates and add a margin for the "
             "expected figure and a bigger one for the high figure, because cached fares are often gone by the time you search. "
             "Fares only reach about three months ahead.</p>"),
-            ("<h2>Hotels</h2><p>For each destination and month we sample real hotel rates (LiteAPI) and keep the low, middle and high "
-            "price per night for three comfort levels: budget (up to 3★), mid-range (4★) and upscale (5★). We drop spiky quotes and "
-            "all-inclusive resorts so the sample stays comparable, and adjust for busy dates. The page shows how many hotels each "
-            "figure comes from.</p>"),
+            ("<h2>Hotels</h2><p>For each destination and three comfort levels (budget up to 3★, mid-range 4★, upscale 5★) we use a "
+            "public price research answer: the booking-site average for that star level (KAYAK, momondo and similar), with taxes, "
+            "and its sources linked on the page. One answer serves every month, so busy dates such as Christmas aren't adjusted. Where a "
+            "place has no answer we use a model: the nightly price is fitted from the researched places against each country's "
+            "price level, and its error range comes from leaving each place out in turn. Models and research are checked on the "
+            "50 trips below.</p>"),
             ("<h2>Day-to-day spending</h2><p>Food, local transport and modest entry fees. We start from a Canadian daily amount per "
              f"adult ({daily}) and scale it by each country's price level compared with Canada (World Bank International Comparison "
              f"Program, CC BY 4.0). Children count at {round(CHILD_DAILY_SHARE * 100)}% of an adult. In November 2026 we compared it with what travellers "
@@ -1186,7 +1196,7 @@ class Builder:
                  "<th>9 in 10 trips within</th><th>Real price inside our range</th></tr></thead>"
                  f"<tbody>{rows}</tbody></table></div>"),
                 ("<p>Day-to-day spending is our estimate on both sides of this check, so it isn't tested here. Hotels are the least "
-                 "accurate part: a booking site's first page and our sample can be far apart for resort areas.</p>"),
+                 "accurate part: a booking site's first page and a star-level average can be far apart for resort areas.</p>"),
                 "<h3>Every trip we checked</h3>",
                 ('<div class="scroll"><table><thead><tr><th>Destination</th><th>Departing</th><th>Nights</th><th>Holiday</th>'
                  f"<th>Whole-trip error</th><th>Inside our range</th></tr></thead><tbody>{trips}</tbody></table></div>"),

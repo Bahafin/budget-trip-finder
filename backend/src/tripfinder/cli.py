@@ -1,18 +1,18 @@
 """Command line: python -m tripfinder <command>.
 
   select              pick launch destinations from flight coverage
-  refresh [what]      refresh reference | flights | discover | hotels | research | all
+  refresh [what]      refresh reference | flights | discover | rough | all
   search ...          ranked packages for a budget
   costs               what keeping the data fresh costs (from the api_calls log)
   serve               local web page on http://127.0.0.1:8000
   export              write site/data.json (and parity cases)
   pages               generate destination and month pages from site/data.json
+  backtest            score the fallback models on the 50 hand-checked trips
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 
@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("select")
     r = sub.add_parser("refresh")
-    r.add_argument("what", choices=["reference", "flights", "discover", "hotels", "research", "all", "auto"], default="all", nargs="?")
+    r.add_argument("what", choices=["reference", "flights", "discover", "rough", "all", "auto"], default="all", nargs="?")
     r.add_argument("--only", help="comma-separated destination codes (hotels only)")
     r.add_argument("--force", default="", help="auto: comma-separated steps to run even if fresh (reference,select,flights,hotels)")
     s = sub.add_parser("search")
@@ -59,7 +59,22 @@ def main(argv: list[str] | None = None) -> int:
     asg.add_argument("--data", default=str(ROOT / "site" / "data.json"))
     pg = sub.add_parser("pages", help="generate the destination and month pages from the site snapshot")
     pg.add_argument("--indexable", action="store_true", help="allow indexing (default: TRIPFINDER_INDEXABLE env var, else noindex)")
+    bt = sub.add_parser("backtest", help="score the flight and hotel fallback models on the 50 hand-checked trips")
+    bt.add_argument("--out", default="", help="write the report here (default: print it)")
     args = ap.parse_args(argv)
+
+    if args.cmd == "backtest":  # needs only files in the repo
+        from pathlib import Path
+
+        from .backtest import report, run
+
+        text = report(run())
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf8")
+            print(f"report written to {args.out}")
+        else:
+            print(text)
+        return 0
 
     if args.cmd == "pages":  # needs only site/data.json, not the database
         from .pages import generate
@@ -104,15 +119,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{step:<10} {result}")
         print(f"auto refresh finished in {time.monotonic() - t:.0f}s")
     elif args.cmd == "refresh":
-        steps = ["reference", "flights", "hotels"] if args.what == "all" else [args.what]
+        steps = ["reference", "flights"] if args.what == "all" else [args.what]
         for step in steps:
             t = time.monotonic()
-            if step == "hotels" and args.only:
-                result = jobs.refresh_hotels(conn, settings, only=args.only.split(","))
-            else:
-                result = getattr(jobs, f"refresh_{step}")(conn, settings)
-            if step == "research":  # answers reach the hotel bands right away
-                result["bands"] = jobs.rebuild_bands(conn)
+            result = getattr(jobs, f"refresh_{step}")(conn, settings)
             print(f"{step}: {result} in {time.monotonic() - t:.0f}s")
     elif args.cmd == "search":
         req = TripRequest(Money.of(args.budget), args.adults, args.children, args.month, args.nights, args.tier, args.sort)

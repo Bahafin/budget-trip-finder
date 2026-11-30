@@ -21,12 +21,15 @@ from .engine import (
     best_package,
     rank,
     rooms_needed,
-    season_factor,
 )
+from .fallback import fit_flight_model, fit_hotel_model, haversine_km, route_points
 from .links import flight_link, hotel_link
 from .money import Money, PriceRange
 
 GROUND_CSV = ROOT / "data" / "seed" / "ground.csv"
+ORIGINS_CSV = ROOT / "data" / "seed" / "origins.csv"
+FOUND_SKIP_CSV = ROOT / "data" / "seed" / "found_skip.csv"
+ROUGH_MIN_KM = 300  # nearer than this, driving or the train is the question, not a flight model
 # Day-to-day spending level per place where the country's price level is clearly off for visitors (PLAN 2.3).
 DAILY_LEVEL_CSV = ROOT / "data" / "seed" / "daily_level.csv"
 
@@ -36,6 +39,14 @@ def load_daily_levels(path: Path = DAILY_LEVEL_CSV) -> dict[str, Decimal]:
         return {}
     with path.open(encoding="utf8") as f:
         return {r["code"]: Decimal(r["level"]) for r in csv.DictReader(f)}
+
+
+def load_origin_places(path: Path = ORIGINS_CSV) -> dict[str, tuple[float, float, str]]:
+    """data/seed/origins.csv: departure city code -> (lat, lon, country). Cities without coordinates are left out."""
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf8") as f:
+        return {r["code"]: (float(r["lat"]), float(r["lon"]), r["country"]) for r in csv.DictReader(f) if r.get("lat") and r.get("lon")}
 
 
 def load_ground(path: Path = GROUND_CSV) -> dict[str, dict[str, tuple[str, Ground]]]:
@@ -64,27 +75,6 @@ def load_destinations(conn: sqlite3.Connection, today: date | None = None, origi
     levels = {r["country_code"]: Decimal(str(r["ratio_to_usd"])) for r in conn.execute("SELECT * FROM price_levels")}
     canada = levels.get("CA")
     place_levels = load_daily_levels()
-    # Seasonality: the city's daily hotel price index, and which nights each month's hotel sample used.
-    index: dict[str, dict[date, float]] = defaultdict(dict)
-    for r in conn.execute("SELECT destination, day, usd FROM price_index"):
-        index[r["destination"]][date.fromisoformat(r["day"])] = r["usd"]
-    samples: dict[str, dict[str, tuple[date, int]]] = defaultdict(dict)
-    for r in conn.execute(
-        "SELECT destination, substr(checkin, 1, 7) AS month, MIN(checkin) AS checkin, MAX(nights) AS nights "
-        "FROM hotel_prices GROUP BY destination, month"
-    ):
-        samples[r["destination"]][r["month"]] = (date.fromisoformat(r["checkin"]), r["nights"])
-
-    def season(dest: str, depart: date, ret: date) -> Decimal:
-        months = samples.get(dest)
-        if not months or not index.get(dest):
-            return Decimal(1)
-        key = depart.strftime("%Y-%m")
-        if key not in months:  # nearest sampled month, as the lodging band lookup does
-            key = min(months, key=lambda m: abs((int(m[:4]) * 12 + int(m[5:])) - (depart.year * 12 + depart.month)))
-        start, nights = months[key]
-        return season_factor(index[dest], start, nights, depart, (ret - depart).days)
-
     fares: dict[str, list[Fare]] = defaultdict(list)
     for r in conn.execute("SELECT * FROM fares WHERE depart >= ? AND origin = ?", (today.isoformat(), origin)):
         depart, ret = date.fromisoformat(r["depart"]), date.fromisoformat(r["ret"])
@@ -93,7 +83,6 @@ def load_destinations(conn: sqlite3.Connection, today: date | None = None, origi
                 r["destination"], depart, ret,
                 Money.of(r["price"], r["currency"]), date.fromisoformat(r["found_on"]),
                 r["airline"] or "", r["transfers"] or 0, r["link"] or "",
-                season(r["destination"], depart, ret),
             )
         )
     bands: dict[str, dict[tuple[str, str], LodgingBand]] = defaultdict(dict)
@@ -101,6 +90,14 @@ def load_destinations(conn: sqlite3.Connection, today: date | None = None, origi
         rng = PriceRange(Money.of(r["nightly_low"], r["currency"]), Money.of(r["nightly_mid"], r["currency"]), Money.of(r["nightly_high"], r["currency"]))
         bands[r["destination"]][(r["month"], r["tier"])] = LodgingBand(rng, r["sample_size"], date.fromisoformat(r["as_of"]), r["source"])
     out = []
+    here = load_origin_places().get(origin)
+    dest_rows = {r["code"]: r for r in conn.execute("SELECT * FROM destinations")}
+
+    def distance(row) -> float:
+        if here is None or row is None or row["lat"] is None or row["lon"] is None:
+            return 0.0
+        return float(round(haversine_km(here[0], here[1], row["lat"], row["lon"])))  # whole km, as the site data has it
+
     shown = {r[0] for r in conn.execute("SELECT code FROM selection WHERE origin = ?", (origin,))}
     for r in conn.execute("SELECT * FROM destinations WHERE selected = 1"):
         if shown and r["code"] not in shown:
@@ -109,7 +106,8 @@ def load_destinations(conn: sqlite3.Connection, today: date | None = None, origi
         rel = (lvl / canada).quantize(Decimal("0.01")) if lvl and canada else None
         rel = place_levels.get(r["code"], rel)  # a checked per-place level beats the country average
         name, g = ground.get(r["code"], (r["name"], None))
-        out.append(DestinationData(r["code"], name, r["country_code"], fares[r["code"]], bands[r["code"]], rel, g))
+        out.append(DestinationData(r["code"], name, r["country_code"], fares[r["code"]], bands[r["code"]], rel, g,
+                                   km=distance(r)))
     # New finds from the daily anywhere sweep (seen in the last week), after the listed places.
     listed = {d.code for d in out}
     since = (today - timedelta(days=7)).isoformat()
@@ -119,7 +117,50 @@ def load_destinations(conn: sqlite3.Connection, today: date | None = None, origi
         lvl = levels.get(r["country_code"])
         rel = (lvl / canada).quantize(Decimal("0.01")) if lvl and canada else None
         rel = place_levels.get(r["code"], rel)
-        out.append(DestinationData(r["code"], r["name"], r["country_code"], fares[r["code"]], bands[r["code"]], rel, None, found=True))
+        out.append(DestinationData(r["code"], r["name"], r["country_code"], fares[r["code"]], bands[r["code"]], rel, None, found=True,
+                                   km=distance(dest_rows.get(r["code"]))))
+    out.extend(_rough_places(conn, out, origin, here, levels, canada, place_levels))
+    # Where a place has no hotel research for the tier, a model fitted on the researched places prices the room.
+    level_of = {d.code: float(d.price_level) for d in out if d.price_level}
+    model = fit_hotel_model(
+        (r["destination"], r["tier"], level_of[r["destination"]], r["nightly_typical"])
+        for r in conn.execute("SELECT destination, tier, nightly_typical FROM research_bands WHERE nightly_typical IS NOT NULL")
+        if r["destination"] in level_of
+    )
+    for d in out:
+        d.hotel_model = model
+    return out
+
+
+def _rough_places(conn, listed: list[DestinationData], origin: str, here: tuple[float, float, str] | None,
+                  levels: dict[str, Decimal], canada: Decimal | None, place_levels: dict[str, Decimal]) -> list[DestinationData]:
+    """Places with no cached fares: the largest city with an airport in each country, priced by the flight model
+    fitted on the listed places. Left out when there are too few routes to fit, for the origin's own country, for
+    countries Canada advises avoiding (or has no advice on), for codes on the skip list, and when too near."""
+    if here is None:
+        return []
+    months = {f.month for d in listed for f in d.fares}
+    model = fit_flight_model(route_points(listed, here[2]), months) if months else None
+    if model is None:
+        return []
+    advice = {r["country_code"]: r["level"] for r in conn.execute("SELECT country_code, level FROM advisories")}
+    skip = {r["code"] for r in csv.DictReader(FOUND_SKIP_CSV.open(encoding="utf8"))} if FOUND_SKIP_CSV.exists() else set()
+    have = {d.code for d in listed} | {origin} | skip
+    # World Bank price levels are unreliable where the exchange rate is controlled (Harare 0.00, Buenos Aires 0.04),
+    # so a rough place is never cheaper than the cheapest place we have checked.
+    floor = min((d.price_level for d in listed if d.price_level), default=Decimal(0))
+    out = []
+    for r in conn.execute("SELECT * FROM rough_places ORDER BY country_code, code"):
+        if r["country_code"] == here[2] or r["code"] in have or advice.get(r["country_code"], 9) >= 2:
+            continue
+        lvl = levels.get(r["country_code"])
+        rel = (lvl / canada).quantize(Decimal("0.01")) if lvl and canada else None
+        rel = place_levels.get(r["code"], rel)
+        km = float(round(haversine_km(here[0], here[1], r["lat"], r["lon"])))
+        if rel is None or km < ROUGH_MIN_KM:
+            continue
+        rel = max(rel, floor)
+        out.append(DestinationData(r["code"], r["name"], r["country_code"], [], {}, rel, None, km=km, flight_model=model))
     return out
 
 

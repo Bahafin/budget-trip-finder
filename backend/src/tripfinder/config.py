@@ -24,7 +24,6 @@ def _load_env_file(path: Path) -> dict[str, str]:
 class Settings:
     travelpayouts_token: str
     travelpayouts_marker: str
-    liteapi_key: str
     db_path: Path
     seed_dir: Path
     origin: str = "YTO"  # all Toronto airports
@@ -44,7 +43,6 @@ def load_settings() -> Settings:
         # Partner ID and project ID are public (they appear in every affiliate link); env vars override.
         travelpayouts_marker=env.get("TRAVELPAYOUTS_MARKER") or "809658",
         travelpayouts_project_id=env.get("TRAVELPAYOUTS_PROJECT_ID") or "605382",
-        liteapi_key=env.get("LITEAPI_KEY", ""),
         db_path=Path(env.get("TRIPFINDER_DB", ROOT / "var" / "tripfinder.db")),
         seed_dir=ROOT / "data" / "seed",
     )

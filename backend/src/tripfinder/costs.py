@@ -7,7 +7,7 @@ import sqlite3
 from .config import Settings
 
 # Refresh cadence the POC assumes, in runs per month.
-SCHEDULE = {"flights": 30, "hotels": 4.33, "reference": 1, "select": 1}
+SCHEDULE = {"flights": 30, "reference": 1, "select": 1}
 
 # Published terms as read on 2026-11-23 (see docs/m0-coverage-report.md).
 TERMS = {
@@ -15,7 +15,6 @@ TERMS = {
     "travelpayouts-data": "free",
     "worldbank": "free, CC BY 4.0 (attribute)",
     "gac": "free (link to travel.gc.ca; don't copy text commercially)",
-    "liteapi": "free within 5,000 searches per booking; excess 'may be billed', rate unpublished",
 }
 
 
@@ -51,12 +50,6 @@ def report(conn: sqlite3.Connection, s: Settings) -> str:
     lines.append("\nMonthly calls by provider and what they cost:")
     for prov, n in sorted(monthly.items()):
         lines.append(f"  {prov:<19} {n:>7.0f}  {TERMS.get(prov, '?')}")
-    hotels = monthly.get("liteapi", 0)
-    if hotels:
-        lines.append(
-            f"\nLiteAPI: {hotels:.0f} searches/month is {hotels / 5000:.0%} of a 5,000-search allowance. "
-            f"Worst case at Nuitee's published flight surcharge (EUR 0.005/search): EUR {hotels * 0.005:.2f}/month."
-        )
     size = s.db_path.stat().st_size / 1e6 if s.db_path.exists() else 0
     lines.append(f"Database size: {size:.1f} MB. User searches make no external calls (they read the database).")
     return "\n".join(lines)

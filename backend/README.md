@@ -1,10 +1,10 @@
 # tripfinder (proof of concept)
 
-Whole-trip budget packages from Toronto: cached flights (Aviasales), sampled hotel prices (LiteAPI), daily spend scaled by World Bank price levels, and Canadian travel advisories. Results: [docs/poc-report.md](../docs/poc-report.md).
+Whole-trip budget packages from Toronto: cached flights (Aviasales), researched hotel prices (data/seed/hotel_research.csv) with a fitted model where a place has none, daily spend scaled by World Bank price levels, and Canadian travel advisories. Results: [docs/poc-report.md](../docs/poc-report.md).
 
 ## Setup
 
-Needs `uv`. Keys go in the repo-root `.env` (copy `.env.example`): `TRAVELPAYOUTS_TOKEN`, `TRAVELPAYOUTS_MARKER`, `LITEAPI_KEY`.
+Needs `uv`. Keys go in the repo-root `.env` (copy `.env.example`): `TRAVELPAYOUTS_TOKEN`, `TRAVELPAYOUTS_MARKER`.
 
 ```bash
 cd backend

@@ -39,7 +39,11 @@ CAR_COST_PER_KM = Decimal("0.14")  # fuel only: about 8.5 L/100 km at about $1.6
 CAR_SEATS = 5
 CHILD_FARE_SHARE = Decimal("0.5")  # rail and bus child fares are roughly half
 PUBLIC_RANGE = (Decimal("0.8"), Decimal("1.2"), Decimal("1.8"))  # around a typical advance one-way fare
-CAR_RANGE = (Decimal("0.85"), Decimal("1"), Decimal("1.3"))
+CAR_RANGE = (Decimal("0.85"), Decimal(1), Decimal("1.3"))
+
+# Rough places: a city with no cached fares at all, priced from a distance model fitted on the cached fares of the
+# listed places (fallback.py). Without a fixed length the longest of these that fits is used.
+MODEL_NIGHTS = (14, 10, 7, 5, 3)
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,35 @@ class LodgingBand:
 
 
 @dataclass(frozen=True)
+class FlightModel:
+    """Cheapest cached fare for a trip, per person, as a * km**b, fitted per departure city. `low` and `high` are the
+    measured spread of the error (10th and 90th percentile of leave-one-out residuals) as multipliers on that price."""
+
+    a: float
+    b: float
+    low: float
+    high: float
+    months: tuple[str, ...]  # the months fares are cached for; a rough place is priced in these
+    n: int  # routes the fit used
+
+
+@dataclass(frozen=True)
+class HotelModel:
+    """Nightly room price for a place with no hotel research: exp(alpha[tier] + gamma * ln(price level)), fitted on the
+    researched places (fallback.fit_hotel_model). `low` and `high` are the measured spread of the error (10th and 90th
+    percentile of leave-one-place-out residuals) as multipliers on that price."""
+
+    alpha: dict[str, float]
+    gamma: float
+    low: float
+    high: float
+    n: int  # researched prices the fit used
+
+
+HOTEL_LEVEL_FLOOR = Decimal("0.05")  # a price level of 0 must not reach the logarithm
+
+
+@dataclass(frozen=True)
 class Ground:
     """Getting there without flying, one way: a public option (mode + fare per adult), a car option (km > 0), or both."""
 
@@ -128,6 +161,9 @@ class DestinationData:
     price_level: Decimal | None = None  # destination price level / Canada price level
     ground: Ground | None = None  # set when the place can be reached without flying
     found: bool = False  # a "new find" from the anywhere sweep: not on the list, hotel and daily costs are rough
+    km: float = 0.0  # great-circle distance from the departure city
+    flight_model: FlightModel | None = None  # set for a rough place: no cached fares, flights priced from distance
+    hotel_model: HotelModel | None = None  # prices the room where there is no hotel research for the place and tier
 
 
 @dataclass(frozen=True)
@@ -212,6 +248,20 @@ def flight_component(fares: list[Fare], req: TripRequest, nights: int, month: st
     return Component("flights", per_person * req.travellers, confidence, detail), best
 
 
+def modeled_flight(dest: DestinationData, req: TripRequest, nights: int, month: str, today: date) -> tuple[Component, Fare] | None:
+    """Flights for a place with no cached fares: the model's price for its distance, with the error range measured
+    when the model was fitted. The fare carries no link, so the finder offers a live search for the trip's dates."""
+    m = dest.flight_model
+    if m is None or dest.km <= 0 or (depart := ground_depart(month, today)) is None:
+        return None
+    base = Money.of(Decimal(repr(m.a * dest.km**m.b)))
+    lift = FLIGHT_LIFT[True][0]
+    per_person = _ordered(base * Decimal(repr(m.low)), base * lift, base * Decimal(repr(m.high)) * lift)
+    fare = Fare(dest.code, depart, depart + timedelta(days=nights), base, today)
+    detail = f"no cached fares: estimated from the distance ({round(dest.km):,} km), about {base * lift} per person; check the live price"
+    return Component("flights", per_person * req.travellers, "estimated", detail), fare
+
+
 def _band_label(band: LodgingBand, age: int) -> tuple[str, str]:
     """Confidence label and source line for a hotel band (site/engine.js bandLabel must match)."""
     if band.source == "liteapi":
@@ -235,7 +285,14 @@ def lodging_component(
         if season != 1:
             detail += f", dates priced x{season:.2f} vs sample dates"
         return Component("lodging", band.nightly * (rooms * nights) * season, label, detail)
-    level = dest.price_level or Decimal(1)
+    level = dest.price_level if dest.price_level is not None else Decimal(1)
+    m = dest.hotel_model
+    if m is not None and req.tier in m.alpha:
+        price = math.exp(m.alpha[req.tier] + m.gamma * math.log(float(max(level, HOTEL_LEVEL_FLOOR))))
+        base = Money.of(Decimal(repr(price)))
+        nightly = PriceRange(base * Decimal(repr(m.low)), base, base * Decimal(repr(m.high)))
+        return Component("lodging", nightly * (rooms * nights), "estimated",
+                         f"{rooms} room(s), no hotel research for this place; estimated from the country's price level and {m.n} researched prices")
     base = Money.of(NIGHTLY_BASE_CAD[req.tier]) * level
     nightly = PriceRange(base * Decimal("0.7"), base, base * Decimal("1.5"))
     return Component("lodging", nightly * (rooms * nights), "estimated", f"{rooms} room(s), no hotel sample; scaled Canadian average")
@@ -317,6 +374,10 @@ def price_package(dest: DestinationData, req: TripRequest, nights: int, month: s
             flights, fare = flight
             n = fare.nights if abs(fare.nights - nights) <= NIGHTS_TOLERANCE else nights  # the stay the fare allows
             options.append(_package(dest, req, n, month, today, flights, fare))
+    if not options and dest.flight_model is not None and (req.nights is not None or nights >= MIN_NIGHTS):
+        modeled = modeled_flight(dest, req, nights, month, today)
+        if modeled is not None:
+            options.append(_package(dest, req, nights, month, today, *modeled))
     if dest.ground is not None and (depart := ground_depart(month, today)) is not None:
         ground = ground_component(dest.ground, req, nights, depart)
         if ground is not None:
@@ -343,6 +404,8 @@ def _package(dest: DestinationData, req: TripRequest, nights: int, month: str, t
 def best_package(dest: DestinationData, req: TripRequest, today: date) -> Package | None:
     """Cheapest month (or the requested one) and, without a fixed length, the longest trip that fits."""
     found = {f.month for f in dest.fares}
+    if dest.flight_model is not None:
+        found |= set(dest.flight_model.months)
     if dest.ground is not None:
         found |= set(ground_months(dest, today))
     months = [req.month] if req.month else sorted(found)
@@ -353,6 +416,8 @@ def best_package(dest: DestinationData, req: TripRequest, today: date) -> Packag
         else:
             # Only lengths a cached fare actually offers, longest first; stop at the first that fits.
             found_lengths = {f.nights for f in dest.fares if f.month == month and f.nights in NIGHTS_SEARCH}
+            if dest.flight_model is not None and not found_lengths:
+                found_lengths |= set(MODEL_NIGHTS)
             if dest.ground is not None:
                 found_lengths |= set(GROUND_NIGHTS)
             lengths = sorted(found_lengths, reverse=True)

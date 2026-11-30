@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS found_places (  -- "new finds": cheap places from the
     first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, min_price REAL NOT NULL,
     PRIMARY KEY (origin, code)
 );
+CREATE TABLE IF NOT EXISTS rough_places (  -- the largest city with an airport in each country (fallback.py)
+    code TEXT PRIMARY KEY, name TEXT NOT NULL, country_code TEXT NOT NULL,
+    lat REAL NOT NULL, lon REAL NOT NULL, population INTEGER NOT NULL, refreshed TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS fares (
     origin TEXT NOT NULL,           -- IATA city code of the departure city
     destination TEXT NOT NULL,

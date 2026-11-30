@@ -1,6 +1,6 @@
 name: Refresh data and deploy site
 
-# Daily: refresh whatever is due (flights daily, hotels weekly, reference data monthly), export the site
+# Daily: refresh whatever is due (flights daily, reference data and rough places monthly), export the site
 # snapshot, check the browser engine against the Python engine, deploy to Cloudflare Pages (farenoughtrips.com,
 # project "farenough") and to GitHub Pages (the old address, kept until the new one is confirmed).
 # The database lives in the Actions cache between runs. If the cache is lost, `refresh auto` rebuilds it
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Steps to run even if fresh (comma-separated: reference,select,flights,hotels)"
+        description: "Steps to run even if fresh (comma-separated: reference,select,rough,flights)"
         required: false
         default: ""
 
@@ -31,7 +31,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 75  # the hotel research step takes about 20-30 minutes a day
+    timeout-minutes: 30
     env:
       TRIPFINDER_DB: ${{ github.workspace }}/var/tripfinder.db
     steps:
@@ -59,13 +59,9 @@ jobs:
         working-directory: backend
         env:
           TRAVELPAYOUTS_TOKEN: ${{ secrets.TRAVELPAYOUTS_TOKEN }}
-          LITEAPI_KEY: ${{ secrets.LITEAPI_KEY }}
-          # Hotel price research agent (optional: without these the research step is skipped).
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
         run: |
-          if [ -z "$TRAVELPAYOUTS_TOKEN" ] || [ -z "$LITEAPI_KEY" ]; then
-            echo "::warning::TRAVELPAYOUTS_TOKEN or LITEAPI_KEY secret missing; deploying the committed data snapshot"
+          if [ -z "$TRAVELPAYOUTS_TOKEN" ]; then
+            echo "::warning::TRAVELPAYOUTS_TOKEN secret missing; deploying the committed data snapshot"
             echo "## Refresh skipped: API key secrets are not configured" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "## Refresh" >> "$GITHUB_STEP_SUMMARY"
