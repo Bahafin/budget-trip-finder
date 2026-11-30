@@ -1,7 +1,7 @@
 """Command line: python -m tripfinder <command>.
 
   select              pick launch destinations from flight coverage
-  refresh [what]      refresh reference | flights | discover | hotels | research | all
+  refresh [what]      refresh reference | flights | discover | hotels | research | rough | all
   search ...          ranked packages for a budget
   costs               what keeping the data fresh costs (from the api_calls log)
   serve               local web page on http://127.0.0.1:8000
@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 
@@ -29,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("select")
     r = sub.add_parser("refresh")
-    r.add_argument("what", choices=["reference", "flights", "discover", "hotels", "research", "all", "auto"], default="all", nargs="?")
+    r.add_argument("what", choices=["reference", "flights", "discover", "hotels", "research", "rough", "all", "auto"], default="all", nargs="?")
     r.add_argument("--only", help="comma-separated destination codes (hotels only)")
     r.add_argument("--force", default="", help="auto: comma-separated steps to run even if fresh (reference,select,flights,hotels)")
     s = sub.add_parser("search")

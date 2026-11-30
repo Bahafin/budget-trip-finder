@@ -390,6 +390,7 @@ function card(p, req, data) {
     el("span", { class: `fit ${p.fit}`, title: p.fit === "stretch" ? "Fits only if prices land at the low end" : null },
       p.fit === "within" ? "✓ Fits your budget" : "Stretch"),
     ...(p.dest.found ? [el("span", { class: "newfind", title: "Not on our checked list yet" }, "New find")] : []),
+    ...(p.dest.rough ? [el("span", { class: "newfind", title: "No cached fares: the flight is estimated from distance" }, "Rough estimate")] : []),
     el("div", { class: "place" }, el("h2", { id: `t-${p.dest.code}` }, name),
       el("p", { class: "country" }, country(p.dest.country)), ph ? el("p", {}, ph.tagline) : null),
   );
@@ -467,6 +468,10 @@ function card(p, req, data) {
           ? "the hotel price comes from public price research (sources under How we estimated this) and daily costs are a rough estimate from the country's price level."
           : "the hotel and daily costs are rough estimates from the country's price level, so check the hotel price before you count on it.")));
   }
+  if (p.dest.rough) {
+    notes.prepend(el("div", { class: "note found" }, icon(ICON_INFO),
+      el("span", {}, el("b", {}, "Rough estimate: "), "nobody has searched this route recently, so we have no cached fares. We estimated the flight from the distance, using the routes we do have, so it can be off by a third or more. The hotel and daily costs are rough estimates from the country's price level. Use the flight link to see the real price before you count on it.")));
+  }
   if (notes.childElementCount) b.append(notes);
 
   // Outbound partner links (we refer, we don't sell)
@@ -509,7 +514,10 @@ for (const [id, text] of [["descriptor", `Whole-trip budgets from ${originName}`
   document.getElementById(id).textContent = text;
 }
 for (const id of ["toplink", "footlink"]) document.getElementById(id).setAttribute("href", `from-${originSlug}/`);
-const dests = prepare(data, today);
+const everyPlace = prepare(data, today);
+// Places with no cached fares ("rough") are priced from distance: shown after the solid results, never mixed in.
+const dests = everyPlace.filter((d) => !d.rough);
+const roughDests = everyPlace.filter((d) => d.rough);
 const months = [...new Set(dests.flatMap((d) => d.fares.map((f) => f.month)))].sort();
 for (const m of months) f.elements.month.append(el("option", { value: m }, monthName(m)));
 document.getElementById("fresh").textContent =
@@ -628,17 +636,37 @@ function run(e) {
   out.replaceChildren(...results.map((p) => card(p, req, data)));
   const near = closeCalls(req, results);
   if (near) out.append(near);
+  const roughEls = chosenThemes.size ? [] : roughCards(search(roughDests, req, today, data.constants), req);
   const within = results.filter((p) => p.fit === "within").length;
   if (!results.length) {
     status.replaceChildren(`Nothing fits ${money(req.budget)} yet`, el("small", {}, "Try a bigger budget, fewer nights or the Budget comfort level."));
     out.append(el("div", { class: "empty" }, `No whole trip from ${originName} fits ${money(req.budget)} with these settings. Raise the number in the headline to see what opens up.`));
     out.append(out.querySelector(".close") ?? "");  // keep the cheapest-trips list below the message
+    out.append(...roughEls);
     return;
   }
   status.replaceChildren(
     `${within} trip${within === 1 ? "" : "s"} fit ${money(req.budget)}`,
     el("small", {}, `${results.length - within ? `Plus ${results.length - within} that ${results.length - within === 1 ? "fits" : "fit"} only if prices land low. ` : ""}${req.month ? monthName(req.month) : "Any month"}, estimates in CAD.`),
   );
+  out.append(...roughEls);
+}
+
+// Places we have no cached fares for, priced from distance: a heading, six cards, and a button for up to 24 more.
+function roughCards(found, req) {
+  if (!found.length) return [];
+  const shown = found.slice(0, 30);
+  const cards = shown.map((p, i) => { const c = card(p, req, data); c.hidden = i >= 6; return c; });
+  const head = el("section", { class: "close" },
+    el("h3", {}, `${found.length} more place${found.length === 1 ? "" : "s"} with rough estimates`),
+    el("p", {}, "Few travellers search these routes, so we have no cached fares. Each flight is estimated from distance and can be off by a third or more, and hotel and daily costs are rough too. Use the flight link for the real price."));
+  const els = [head, ...cards];
+  if (shown.length > 6) {
+    const more = el("button", { type: "button", class: "chip" }, `Show ${shown.length - 6} more`);
+    more.addEventListener("click", () => { cards.forEach((c) => { c.hidden = false; }); more.remove(); });
+    els.push(el("div", { class: "close" }, more));
+  }
+  return els;
 }
 f.addEventListener("submit", run);
 // Typing in the headline updates the results after a short pause.

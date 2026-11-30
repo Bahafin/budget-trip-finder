@@ -120,7 +120,7 @@ def load_snapshot(path: Path) -> Snapshot:
     today = date.fromisoformat(raw["today"])
     dests, hotel, flight_search = [], {}, {}
     for d in raw["destinations"]:
-        if d.get("found"):  # new finds from the anywhere sweep get no page until they join the list
+        if d.get("found") or d.get("rough"):  # new finds and rough places (no cached fares) get no page
             continue
         fares = [
             Fare(

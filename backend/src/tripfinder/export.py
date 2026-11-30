@@ -7,7 +7,6 @@ price levels relative to Canada, advisories and our own notes. No keys, no raw h
 from __future__ import annotations
 
 import csv
-
 import json
 import sqlite3
 from datetime import UTC, date, datetime
@@ -22,17 +21,17 @@ from .engine import (
     CHILD_FARE_SHARE,
     DAILY_BASE_CAD,
     FLIGHT_LIFT,
+    FLIGHT_LOW_FACTOR,
     GROUND_LEAD_DAYS,
     GROUND_NIGHTS,
-    PUBLIC_RANGE,
-    FLIGHT_LOW_FACTOR,
     MIN_NIGHTS,
+    MODEL_NIGHTS,
     NIGHTLY_BASE_CAD,
     NIGHTS_TOLERANCE,
+    PUBLIC_RANGE,
 )
 from .links import flight_link, flight_search_link, hotel_link
 from .search import load_destinations, load_notes
-
 
 THEMES = ("beach", "city", "culture", "food", "family", "nature")
 
@@ -81,6 +80,9 @@ def build_snapshot(conn: sqlite3.Connection, s: Settings, today: date | None = N
                 "priceLevel": float(d.price_level) if d.price_level is not None else None,
                 # A "new find" from the anywhere sweep: shown with a label; no page, photo or themes yet.
                 **({"found": True} if d.found else {}),
+                # A rough place: no cached fares, so flights are priced from distance (constants.flightModel).
+                **({"rough": True} if d.flight_model else {}),
+                **({"km": round(d.km)} if d.km else {}),
                 **themes.get(d.code, {"themes": [], "bestFor": "", "todo": ""}),
                 **({"hotelResearch": research[d.code]} if d.code in research else {}),
                 # "Check hotels" link; the browser fills {checkin} {checkout} {adults} {children} {rooms}.
@@ -128,6 +130,7 @@ def build_snapshot(conn: sqlite3.Connection, s: Settings, today: date | None = N
                 ],
             }
         )
+    model = next((d.flight_model for d in dests if d.flight_model), None)
     return {
         "generatedAt": datetime.now(UTC).isoformat(timespec="seconds"),
         "today": today.isoformat(),
@@ -144,6 +147,9 @@ def build_snapshot(conn: sqlite3.Connection, s: Settings, today: date | None = N
             "nightsTolerance": NIGHTS_TOLERANCE,
             "minNights": MIN_NIGHTS,
             "flightLow": float(FLIGHT_LOW_FACTOR),
+            "modelNights": list(MODEL_NIGHTS),
+            **({"flightModel": {"a": model.a, "b": model.b, "low": model.low, "high": model.high, "months": list(model.months), "n": model.n}}
+               if model else {}),
             "flightLift": {"exact": [float(x) for x in FLIGHT_LIFT[True]], "nearby": [float(x) for x in FLIGHT_LIFT[False]]},
             "ground": {
                 "nights": [GROUND_NIGHTS.start, GROUND_NIGHTS.stop + 1],  # longest, shortest
@@ -191,6 +197,8 @@ GOLDEN_REQUESTS = [
     {"budget": 1500, "adults": 1, "tier": "budget", "sort": "most_nights"},
     {"budget": 9000, "adults": 3, "children": 1, "tier": "upscale"},
     {"budget": 2500, "adults": 2, "nights": 5},
+    {"budget": 8000, "adults": 2, "nights": 7},  # rough places (no cached fares) priced from distance
+    {"budget": 5000, "adults": 2, "children": 1, "month": "2027-01", "tier": "budget"},
 ]
 
 

@@ -59,6 +59,26 @@ def origins(s: Settings) -> list[dict[str, str]]:
             for r in csv.DictReader(path.open(encoding="utf8")) if r["code"].strip()]
 
 
+def refresh_rough(conn: sqlite3.Connection, s: Settings) -> dict[str, int]:
+    """The largest city with an airport in each country, for places we have no cached fares for (fallback.py).
+    Free: the Travelpayouts cities list and GeoNames' public population file. Run monthly."""
+    from . import fallback
+
+    meter = Meter(conn, "rough")
+    cities = p.fetch_cities(meter)
+    picks = fallback.largest_cities(fallback.parse_geonames(fallback.download_geonames()), cities)
+    if len(picks) < 100:
+        raise RuntimeError(f"only {len(picks)} countries matched; keeping the last list")
+    now = _now()
+    conn.execute("DELETE FROM rough_places")
+    conn.executemany(
+        "INSERT INTO rough_places VALUES (?,?,?,?,?,?,?)",
+        [(v["code"], v["name"], cc, v["lat"], v["lon"], v["pop"], now) for cc, v in sorted(picks.items())],
+    )
+    conn.commit()
+    return {"places": len(picks)}
+
+
 def pinned_pairs(s: Settings) -> dict[str, list[str]]:
     """The destination list per departure city, kept in the repo (data/seed/destinations.csv), so every machine
     shows the same places and a change to a list is a reviewed commit. Without the file, selection ranks."""
@@ -555,6 +575,7 @@ def refresh_seasonality(conn: sqlite3.Connection, s: Settings, pause_s: float = 
 MAX_AGE = {
     "reference": timedelta(days=25),  # World Bank, travel advisories
     "select": timedelta(days=30),  # destination list
+    "rough": timedelta(days=25),  # largest city with an airport per country (places with no cached fares)
     "flights": timedelta(hours=20),  # daily
     "discover": timedelta(hours=20),  # daily anywhere sweep (new finds)
     "research": timedelta(hours=20),  # a few hotel research questions a day (stays inside the Tavily plan)
@@ -579,6 +600,7 @@ def due_steps(conn: sqlite3.Connection, now: datetime | None = None, extras: lis
     empty = {
         "reference": any(count(f"SELECT COUNT(*) FROM {t}") == 0 for t in ("advisories", "price_levels", "airlines")),
         "select": count("SELECT COUNT(*) FROM destinations WHERE selected = 1") == 0,
+        "rough": count("SELECT COUNT(*) FROM rough_places") == 0,
         "flights": count("SELECT COUNT(*) FROM fares") == 0,
         "discover": count("SELECT COUNT(*) FROM found_places") == 0,
         "research": count("SELECT COUNT(*) FROM research_bands") == 0,
@@ -616,6 +638,7 @@ def refresh_auto(conn: sqlite3.Connection, s: Settings, force: tuple[str, ...] =
     steps = {
         "reference": refresh_reference,
         "select": select_destinations,
+        "rough": refresh_rough,
         "extras": add_extras,
         "flights": refresh_flights,
         "discover": refresh_discover,

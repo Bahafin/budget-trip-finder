@@ -94,6 +94,26 @@ function flightComponent(dest, req, nights, month, today, C) {
   };
 }
 
+// A rough place has no cached fares: the flight is priced from distance with the model fitted at export
+// (engine.py modeled_flight). No link, so the finder offers a live search for the trip's dates.
+function modeledFlight(dest, req, nights, month, today, C) {
+  const m = C.flightModel;
+  if (!dest.rough || !m || !(dest.km > 0)) return null;
+  const depart = groundDepart(month, today, C);
+  if (!depart) return null;
+  const base = m.a * dest.km ** m.b;
+  const lift = C.flightLift.exact[0];
+  const perPerson = range(base * m.low, base * lift, base * m.high * lift);
+  const fare = { depart, ret: addDays(depart, nights), nights, month: depart.slice(0, 7), price: base, foundOn: today,
+    airline: "", transfers: null, link: "", season: 1 };
+  const km = Math.round(dest.km).toLocaleString("en-US");
+  return {
+    comp: { name: "flights", ...scale(perPerson, req.adults + req.children), confidence: "estimated",
+      detail: "no cached fares: estimated from the distance (" + km + " km), about $" + Math.round(base * lift) + " per person; check the live price" },
+    fare,
+  };
+}
+
 function nearestBand(dest, month, tier) {
   const months = dest.bands.filter((b) => b.tier === tier).map((b) => b.month).sort();
   if (!months.length) return null;
@@ -212,6 +232,10 @@ export function pricePackage(dest, req, nights, month, today, C) {
       options.push(makePackage(dest, req, n, month, today, C, flight));
     }
   }
+  if (!options.length && dest.rough && (req.nights != null || nights >= (C.minNights ?? NIGHTS_MIN))) {
+    const modeled = modeledFlight(dest, req, nights, month, today, C);
+    if (modeled) options.push(makePackage(dest, req, nights, month, today, C, modeled));
+  }
   const depart = dest.ground ? groundDepart(month, today, C) : null;
   if (depart) {
     const ground = groundComponent(dest.ground, req, nights, depart, C);
@@ -225,6 +249,7 @@ const FIT_ORDER = { within: 0, stretch: 1, over: 2 };
 
 export function bestPackage(dest, req, today, C) {
   const found = new Set(dest.fares.map((f) => f.month));
+  if (dest.rough && C.flightModel) for (const m of C.flightModel.months) found.add(m);
   if (dest.ground) for (const m of groundMonths(dest, today)) found.add(m);
   const months = req.month ? [req.month] : [...found].sort();
   const candidates = [];
@@ -234,6 +259,7 @@ export function bestPackage(dest, req, today, C) {
       pkg = pricePackage(dest, req, req.nights, month, today, C);
     } else {
       const found = new Set(dest.fares.filter((f) => f.month === month && f.nights >= NIGHTS_MIN && f.nights <= NIGHTS_MAX).map((f) => f.nights));
+      if (dest.rough && C.modelNights && !found.size) for (const n of C.modelNights) found.add(n);
       if (dest.ground) for (let n = C.ground.nights[0]; n >= C.ground.nights[1]; n--) found.add(n);
       const lengths = [...found].sort((a, b) => b - a);
       for (const n of lengths) {
