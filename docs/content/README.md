@@ -21,6 +21,7 @@ Written 2026-11-25. Brand: **Far Enough** (pages say "Budget Trip Finder" until 
 | [samples/cancun-from-toronto-cost.md](samples/cancun-from-toronto-cost.md) | Sample destination cost breakdown (numbers from the engine, estimated 2026-11-25) |
 | [samples/where-2000-gets-two-january.md](samples/where-2000-gets-two-january.md) | Sample "where $2,000 gets two people in January" list (same data). **Superseded:** the generated page `/from-toronto/january/under-2000/` now does this daily |
 | [samples/spending-money-mexico-dominican-republic.md](samples/spending-money-mexico-dominican-republic.md) | Draft guide #8: spending money for Cancún and Punta Cana (engine numbers, 2026-11-26; 3 facts to check, owner paragraph to add) |
+| [video-options.md](video-options.md) | Free ways to make the before/after videos; the script `video/make_video.py` builds one from engine numbers |
 | [ai-visibility.md](ai-visibility.md) | Getting cited in ChatGPT, Perplexity and Google AI answers: indexes, robots.txt policy, 14 prompts to track monthly, log |
 | [launch-seo-checklist.md](launch-seo-checklist.md) | What must be true before indexing is switched on (Gate B), what's already tested, risks to watch in Search Console |
 
