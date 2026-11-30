@@ -120,6 +120,22 @@ class FlightModel:
 
 
 @dataclass(frozen=True)
+class HotelModel:
+    """Nightly room price for a place with no hotel research: exp(alpha[tier] + gamma * ln(price level)), fitted on the
+    researched places (fallback.fit_hotel_model). `low` and `high` are the measured spread of the error (10th and 90th
+    percentile of leave-one-place-out residuals) as multipliers on that price."""
+
+    alpha: dict[str, float]
+    gamma: float
+    low: float
+    high: float
+    n: int  # researched prices the fit used
+
+
+HOTEL_LEVEL_FLOOR = Decimal("0.05")  # a price level of 0 must not reach the logarithm
+
+
+@dataclass(frozen=True)
 class Ground:
     """Getting there without flying, one way: a public option (mode + fare per adult), a car option (km > 0), or both."""
 
@@ -147,6 +163,7 @@ class DestinationData:
     found: bool = False  # a "new find" from the anywhere sweep: not on the list, hotel and daily costs are rough
     km: float = 0.0  # great-circle distance from the departure city
     flight_model: FlightModel | None = None  # set for a rough place: no cached fares, flights priced from distance
+    hotel_model: HotelModel | None = None  # prices the room where there is no hotel research for the place and tier
 
 
 @dataclass(frozen=True)
@@ -269,6 +286,13 @@ def lodging_component(
             detail += f", dates priced x{season:.2f} vs sample dates"
         return Component("lodging", band.nightly * (rooms * nights) * season, label, detail)
     level = dest.price_level if dest.price_level is not None else Decimal(1)
+    m = dest.hotel_model
+    if m is not None and req.tier in m.alpha:
+        price = math.exp(m.alpha[req.tier] + m.gamma * math.log(float(max(level, HOTEL_LEVEL_FLOOR))))
+        base = Money.of(Decimal(repr(price)))
+        nightly = PriceRange(base * Decimal(repr(m.low)), base, base * Decimal(repr(m.high)))
+        return Component("lodging", nightly * (rooms * nights), "estimated",
+                         f"{rooms} room(s), no hotel research for this place; estimated from the country's price level and {m.n} researched prices")
     base = Money.of(NIGHTLY_BASE_CAD[req.tier]) * level
     nightly = PriceRange(base * Decimal("0.7"), base, base * Decimal("1.5"))
     return Component("lodging", nightly * (rooms * nights), "estimated", f"{rooms} room(s), no hotel sample; scaled Canadian average")

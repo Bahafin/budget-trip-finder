@@ -131,6 +131,7 @@ def build_snapshot(conn: sqlite3.Connection, s: Settings, today: date | None = N
             }
         )
     model = next((d.flight_model for d in dests if d.flight_model), None)
+    hotel_model = next((d.hotel_model for d in dests if d.hotel_model), None)
     return {
         "generatedAt": datetime.now(UTC).isoformat(timespec="seconds"),
         "today": today.isoformat(),
@@ -148,6 +149,8 @@ def build_snapshot(conn: sqlite3.Connection, s: Settings, today: date | None = N
             "minNights": MIN_NIGHTS,
             "flightLow": float(FLIGHT_LOW_FACTOR),
             "modelNights": list(MODEL_NIGHTS),
+            **({"hotelModel": {"alpha": hotel_model.alpha, "gamma": hotel_model.gamma, "low": hotel_model.low,
+                               "high": hotel_model.high, "n": hotel_model.n}} if hotel_model else {}),
             **({"flightModel": {"a": model.a, "b": model.b, "low": model.low, "high": model.high, "months": list(model.months), "n": model.n}}
                if model else {}),
             "flightLift": {"exact": [float(x) for x in FLIGHT_LIFT[True]], "nearby": [float(x) for x in FLIGHT_LIFT[False]]},

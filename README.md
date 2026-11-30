@@ -6,7 +6,7 @@ Enter a total trip budget and get whole trips from a Canadian city (Toronto, Mon
 
 ## How it works
 
-- `backend/`: Python data jobs and the pricing engine. The jobs refresh cached fares (Aviasales), sample hotel prices (LiteAPI), and load price levels (World Bank) and Canadian travel advisories. See [backend/README.md](backend/README.md).
+- `backend/`: Python data jobs and the pricing engine. The jobs refresh cached fares (Aviasales), price hotels from public price research and a model of price levels, and load price levels (World Bank) and Canadian travel advisories. See [backend/README.md](backend/README.md).
 - `site/`: the static test site served by GitHub Pages. `python -m tripfinder export` writes `site/data.json`, and `site/engine.js` prices trips in the browser. A parity test (`node --test site/tests/parity.test.mjs`) checks it against the Python engine.
 - `docs/`: spec, plan, data coverage report and [proof-of-concept report](docs/poc-report.md).
 
@@ -22,11 +22,11 @@ Enter a total trip budget and get whole trips from a Canadian city (Toronto, Mon
 
 `.github/workflows/pages.yml` runs every day and on every push to `main`:
 1. Restores the database from the GitHub Actions cache.
-2. Runs `refresh auto`: flights daily, hotels weekly, reference data monthly, and a full rebuild if the cache is gone.
+2. Runs `refresh auto`: flights daily, reference data and the list of rough places monthly, and a full rebuild if the cache is gone.
 3. Exports `site/data.json` (the default city) and `site/data/<city>.json`, fills photos for new places, builds the pages under `site/from-<city>/`, and runs both test suites.
 4. Deploys.
 
-It needs two repository secrets, `TRAVELPAYOUTS_TOKEN` and `LITEAPI_KEY`. Without them it deploys the committed snapshot. To force a step, run the workflow manually with, for example, `force: hotels`.
+It needs one repository secret, `TRAVELPAYOUTS_TOKEN`. Without it it deploys the committed snapshot. To force a step, run the workflow manually with, for example, `force: flights`.
 
 The committed `site/data.json` is only a fallback. To update it by hand:
 

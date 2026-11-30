@@ -3,12 +3,8 @@
 from __future__ import annotations
 
 import csv
-import json
 import sqlite3
-import statistics
-import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
@@ -316,257 +312,42 @@ def save_fare_history(conn: sqlite3.Connection, today: date) -> int:
     return conn.execute("SELECT COUNT(*) FROM fare_history WHERE day = ?", (today.isoformat(),)).fetchone()[0]
 
 
-def tier_for(stars: float | None) -> str | None:
-    if stars is None:
-        return None
-    if stars < 3.5:
-        return "budget"
-    if stars < 4.5:
-        return "mid"
-    return "upscale"
-
-
-def hotel_areas(s: Settings) -> dict[str, tuple[float, float, int]]:
-    """Curated search centres for destinations whose hotels sit away from the city point (beach resorts)."""
-    path = s.seed_dir / "hotel_areas.csv"
+def seed_hotel_research(conn: sqlite3.Connection, s: Settings) -> dict[str, int]:
+    """Load the hotel price research kept in the repo (data/seed/hotel_research.csv: one answer per place and
+    comfort tier from public booking-site averages, source links only) into research_bands. Rows already there stay."""
+    path = s.seed_dir / "hotel_research.csv"
     if not path.exists():
-        return {}
-    with path.open(encoding="utf8") as f:
-        return {r["code"]: (float(r["lat"]), float(r["lon"]), int(r["radius_m"])) for r in csv.DictReader(f)}
-
-
-def refresh_hotels(conn: sqlite3.Connection, s: Settings, workers: int = 2, only: list[str] | None = None) -> dict[str, int]:
-    """One sample search per destination and month (mid-month check-in), then rebuild the bands. Run weekly."""
-    meter = Meter(conn, "hotels-partial" if only else "hotels")
-    today = date.today()
-    areas = hotel_areas(s)
-    tasks = []
-    for d in _selected(conn):
-        if only and d["code"] not in only:
-            continue
-        for month in upcoming_months(s.months_ahead):
-            checkin = max(date.fromisoformat(f"{month}-15"), today + timedelta(days=7))
-            tasks.append((d, checkin))
-
-    def run(task):
-        d, checkin = task
-        lat, lon, radius = areas.get(d["code"], (d["lat"], d["lon"], s.hotel_radius_m))
-        try:
-            prices = p.fetch_hotel_prices(meter, s, lat, lon, checkin, checkin + timedelta(days=s.hotel_sample_nights), radius)
-            return d, checkin, prices
-        except ApiError as e:
-            return d, checkin, e
-
-    errors = 0
-    stored = 0
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for d, checkin, result in pool.map(run, tasks):
-            if isinstance(result, Exception):
-                errors += 1
-                continue
-            conn.executemany(
-                "INSERT OR REPLACE INTO hotel_prices VALUES (?,?,?,?,?,?,?,?,?)",
-                [(d["code"], checkin.isoformat(), s.hotel_sample_nights, h.hotel_id, h.name, h.stars, h.total, h.currency, _now()) for h in result],
-            )
-            stored += len(result)
-    conn.commit()
-    bands = rebuild_bands(conn)
-    return {"searches": len(tasks), "errors": errors, "hotel_prices": stored, "bands": bands}
-
-
-SPIKE = 2.5  # a hotel priced over 2.5x its own median across sample dates is treated as a bad quote
-ALL_INCLUSIVE = ("all inclusive", "all-inclusive", "allinclusive")
-
-
-def is_all_inclusive(name: str | None) -> bool:
-    n = (name or "").lower()
-    return any(k in n for k in ALL_INCLUSIVE)
-
-
-def rebuild_bands(conn: sqlite3.Connection, min_sample: int = 5, drop_all_inclusive: bool = True) -> int:
-    """Nightly price per room by destination, month and tier: 25th percentile / median / 75th percentile.
-
-    Two filters keep a small sample honest:
-    - a hotel's price for one date more than SPIKE times its own median over all sampled dates is dropped
-      (the sandbox sometimes quotes a hotel at 3-4x its usual rate);
-    - all-inclusive resorts are left out, because their price includes meals and we count food in daily spending.
-    """
-    rows = conn.execute("SELECT destination, checkin, nights, hotel_id, hotel_name, stars, total, currency, fetched_at FROM hotel_prices").fetchall()
-    per_hotel: dict[tuple[str, str], list[float]] = {}
-    for r in rows:
-        per_hotel.setdefault((r["destination"], r["hotel_id"]), []).append(r["total"] / r["nights"])
-    hotel_median = {k: statistics.median(v) for k, v in per_hotel.items()}
-    groups: dict[tuple[str, str, str, str], list[float]] = {}
-    as_of: dict[tuple[str, str], str] = {}
-    for r in rows:
-        tier = tier_for(r["stars"])
-        if tier is None or (drop_all_inclusive and is_all_inclusive(r["hotel_name"])):
-            continue
-        nightly = r["total"] / r["nights"]
-        if nightly > SPIKE * hotel_median[(r["destination"], r["hotel_id"])]:
-            continue
-        month = r["checkin"][:7]
-        groups.setdefault((r["destination"], month, tier, r["currency"]), []).append(nightly)
-        as_of[(r["destination"], month)] = max(as_of.get((r["destination"], month), ""), r["fetched_at"][:10])
-    sampled: dict[tuple[str, str, str], tuple] = {}
-    for (dest, month, tier, cur), prices in groups.items():
-        if len(prices) < min_sample:
-            continue
-        q1, med, q3 = statistics.quantiles(prices, n=4)
-        sampled[(dest, month, tier)] = (q1, med, q3, len(prices), cur, as_of[(dest, month)])
-        conn.execute(  # history of the sampled bands, one row per day (PLAN 1.9)
-            "INSERT OR REPLACE INTO band_history VALUES (?,?,?,?,?,?,?,?)",
-            (date.today().isoformat(), dest, month, tier, round(q1, 2), round(med, 2), round(q3, 2), len(prices)),
+        return {"seeded": 0}
+    seeded = 0
+    for r in csv.DictReader(path.open(encoding="utf8")):
+        method = (f"Median of {r['answers']} answer(s) from the hotel price research of 2026-11-26 and 27 "
+                  "(public booking-site star-level averages; sources linked).")
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO research_bands VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (r["code"], r["tier"], r["month"], float(r["nightly_low"]), float(r["nightly_typical"]), float(r["nightly_high"]),
+             r["confidence"], r["sources"], method, "9e478b28", "mistralai/mistral-large-4-1t-a52b", r["asked_on"], 0),
         )
-    rows = blend_research(sampled, research_bands(conn))
+        seeded += cur.rowcount
+    conn.commit()
+    return {"seeded": seeded}
+
+
+def rebuild_bands(conn: sqlite3.Connection) -> int:
+    """Hotel bands (nightly price per room by place, month and tier) from the stored research answers. There is one
+    answer per place and tier and it serves every month: without hotel samples there is no month-to-month shape.
+    Places and tiers with no answer are priced by the hotel model (engine.py HotelModel)."""
     conn.execute("DELETE FROM lodging_bands WHERE source IN ('liteapi', 'blend', 'research')")
+    rows = [(r["destination"], r["month"], r["tier"], r["nightly_low"], r["nightly_typical"], r["nightly_high"], "CAD", 0,
+             "research", r["asked_on"]) for r in research_bands(conn).values()]
     conn.executemany("INSERT OR REPLACE INTO lodging_bands VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
     conn.commit()
     return len(rows)
-
-
-def blend_research(sampled: dict, research: dict) -> list[tuple]:
-    """Final hotel bands: sampled (LiteAPI) bands averaged with the research agent's answer where both exist.
-
-    In the 50-trip test (docs/research/hotel-agent-test-2026-11-27.md) the sample alone was off by a median 24%,
-    the agent alone 19%, and their average 14%. The agent answers one month per place and tier; other months
-    follow the sample's own month-to-month shape. A place with no sample gets the agent's answer alone."""
-    rows = []
-    for (dest, month, tier), (q1, med, q3, n, cur, as_of) in sampled.items():
-        a = research.get((dest, tier))
-        if a is None:
-            rows.append((dest, month, tier, round(q1, 2), round(med, 2), round(q3, 2), cur, n, "liteapi", as_of))
-            continue
-        ref = sampled.get((dest, a["month"], tier))
-        shape = med / ref[1] if ref else 1.0
-        lo, ty, hi = a["nightly_low"] * shape, a["nightly_typical"] * shape, a["nightly_high"] * shape
-        rows.append((dest, month, tier, round((q1 + lo) / 2, 2), round((med + ty) / 2, 2), round((q3 + hi) / 2, 2),
-                     cur, n, "blend", min(as_of, a["asked_on"])))
-    have = {(d, t) for d, _, t in sampled}
-    for (dest, tier), a in research.items():
-        if (dest, tier) not in have:
-            rows.append((dest, a["month"], tier, a["nightly_low"], a["nightly_typical"], a["nightly_high"], "CAD", 0,
-                         "research", a["asked_on"]))
-    return rows
-
-
-RESEARCH_PER_RUN = 4  # questions per daily run (about 10 minutes each on NVIDIA's free tier, 2 at a time)
-RESEARCH_MAX_SEARCHES = 8  # web searches per question; page reads are free
-RESEARCH_STALE_DAYS = 45  # ask again after this long
-RESEARCH_TIERS = ("mid", "budget", "upscale")  # mid first: the finder's default
-FOUND_STEADY_DAYS = 3  # a new find seen in the sweep over this many days gets researched too
-
-
-def research_queue(conn: sqlite3.Connection, today: date) -> list[tuple[str, str, str, str]]:
-    """(code, name, country, tier) to research, most needed first: places with no answer, then stale answers;
-    within each, mid tier first and listed places before steady new finds."""
-    places = [(r["code"], r["name"], r["country_code"], 0) for r in _selected(conn)]
-    seen = {c for c, *_ in places}
-    recent = (today - timedelta(days=FOUND_KEEP_DAYS)).isoformat()
-    for r in conn.execute("SELECT code, name, country_code, MIN(first_seen) AS first, MAX(last_seen) AS last "
-                          "FROM found_places GROUP BY code ORDER BY MIN(min_price)"):
-        steady = (date.fromisoformat(r["last"]) - date.fromisoformat(r["first"])).days + 1 >= FOUND_STEADY_DAYS
-        if steady and r["last"] >= recent and r["code"] not in seen:
-            places.append((r["code"], r["name"], r["country_code"], 1))
-            seen.add(r["code"])
-    done = {(r["destination"], r["tier"]): r for r in conn.execute("SELECT * FROM research_bands")}
-    stale = (today - timedelta(days=RESEARCH_STALE_DAYS)).isoformat()
-    queue = []
-    for ti, tier in enumerate(RESEARCH_TIERS):
-        for i, (code, name, country, found) in enumerate(places):
-            prev = done.get((code, tier))
-            if prev is None:
-                rank = 0
-            elif prev["asked_on"] < stale or prev["month"] < today.strftime("%Y-%m"):
-                rank = 1
-            else:
-                continue
-            queue.append(((rank, ti, found, i), (code, name, country, tier)))
-    return [q for _, q in sorted(queue)]
-
-
-def refresh_research(conn: sqlite3.Connection, s: Settings, limit: int = RESEARCH_PER_RUN, workers: int = 2) -> dict:
-    """Ask the hotel price research agent (research.py) about a few places a day: listed places, then new finds
-    that keep showing up. Answers feed the hotel bands in rebuild_bands. Never spends past the Tavily plan."""
-    from . import research as r
-
-    k = r.keys()
-    if not k["nvidia"] or not k["tavily"]:
-        return {"skipped": "NVIDIA_API_KEY or TAVILY_API_KEY not set"}
-    today = date.today()
-    months = upcoming_months(s.months_ahead, today)
-    month = months[len(months) // 2]  # the middle month of the window; other months follow the sample's shape
-    queue = research_queue(conn, today)[:limit]
-    left = r.plan_searches_left(k)
-    if left is None:
-        return {"skipped": "could not read the Tavily allowance"}
-    queue = queue[: max(0, left // RESEARCH_MAX_SEARCHES)]  # worst case: every question uses all its searches
-    if not queue:
-        return {"asked": 0, "plan_searches_left": left}
-
-    def run(q):
-        _, name, country, tier = q
-        return q, r.cached(name, country, month, tier, r.DEFAULT_MODEL, today.isoformat(), max_searches=RESEARCH_MAX_SEARCHES)
-
-    usable = 0
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for (code, name, country, tier), a in pool.map(run, queue):
-            if str(a.get("method", "")).startswith("API error"):
-                continue  # not stored: asked again next run
-            ok = not a.get("no_data") and not r.check(a)
-            n = a.get("nightly_cad") or {}
-            srcs = [{"title": str(x.get("title", ""))[:120], "url": x["url"]} for x in a.get("sources") or []
-                    if str(x.get("url", "")).startswith("http")]
-            conn.execute(
-                "INSERT OR REPLACE INTO research_bands VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (code, tier, month, float(n["low"]) if ok else None, float(n["typical"]) if ok else None,
-                 float(n["high"]) if ok else None, a.get("confidence"), json.dumps(srcs[:6], ensure_ascii=False),
-                 str(a.get("method", ""))[:500], r.skill_version(), r.DEFAULT_MODEL, today.isoformat(),
-                 sum(1 for t in a.get("_meta", {}).get("tools", []) if t.get("tool") == "web_search")),
-            )
-            usable += ok
-            conn.commit()
-    return {"asked": len(queue), "usable": usable, "plan_searches_left": left}
 
 
 def research_bands(conn: sqlite3.Connection) -> dict[tuple[str, str], sqlite3.Row]:
     """Usable research answers by (destination, tier)."""
     return {(r["destination"], r["tier"]): r
             for r in conn.execute("SELECT * FROM research_bands WHERE nightly_typical IS NOT NULL")}
-
-
-def index_city_names(s: Settings) -> dict[str, list[str]]:
-    """City names to try with LiteAPI's price index when ours don't match (e.g. 'Denpasar (Bali)')."""
-    path = s.seed_dir / "price_index_cities.csv"
-    if not path.exists():
-        return {}
-    with path.open(encoding="utf8") as f:
-        return {r["code"]: [c.strip() for c in r["cities"].split("|") if c.strip()] for r in csv.DictReader(f)}
-
-
-def refresh_seasonality(conn: sqlite3.Connection, s: Settings, pause_s: float = 6.5) -> dict[str, int]:
-    """Daily hotel price index per destination, a year ahead. The endpoint allows 10 calls a minute. Run weekly."""
-    meter = Meter(conn, "seasonality")
-    overrides = index_city_names(s)
-    covered = days = 0
-    first = True
-    for d in _selected(conn):
-        for city in [*overrides.get(d["code"], []), d["name"]]:
-            if not first:
-                time.sleep(pause_s)  # stay under 10 calls a minute
-            first = False
-            try:
-                rows = p.fetch_price_index(meter, s, d["country_code"], city)
-            except ApiError:
-                rows = []
-            if rows:
-                conn.execute("DELETE FROM price_index WHERE destination = ?", (d["code"],))
-                conn.executemany("INSERT INTO price_index VALUES (?,?,?,?)", [(d["code"], day, usd, _now()) for day, usd in rows])
-                conn.commit()
-                covered += 1
-                days += len(rows)
-                break
-    return {"destinations": covered, "days": days}
 
 
 # --- Scheduled entry point -------------------------------------------------------------------
@@ -578,16 +359,10 @@ MAX_AGE = {
     "rough": timedelta(days=25),  # largest city with an airport per country (places with no cached fares)
     "flights": timedelta(hours=20),  # daily
     "discover": timedelta(hours=20),  # daily anywhere sweep (new finds)
-    "research": timedelta(hours=20),  # a few hotel research questions a day (stays inside the Tavily plan)
-    "hotels": timedelta(days=6),  # weekly
-    "seasonality": timedelta(days=6),  # weekly (paid beta endpoint: about 25 calls a week)
 }
 
 
 def last_success(conn: sqlite3.Connection, job: str) -> datetime | None:
-    if job == "research":  # the research agent is not metered; its answers carry the date they were asked
-        row = conn.execute("SELECT MAX(asked_on) FROM research_bands").fetchone()
-        return datetime.fromisoformat(row[0]).replace(tzinfo=UTC) if row and row[0] else None
     row = conn.execute("SELECT MAX(at) FROM api_calls WHERE job = ? AND status BETWEEN 200 AND 399", (job,)).fetchone()
     return datetime.fromisoformat(row[0]) if row and row[0] else None
 
@@ -603,9 +378,6 @@ def due_steps(conn: sqlite3.Connection, now: datetime | None = None, extras: lis
         "rough": count("SELECT COUNT(*) FROM rough_places") == 0,
         "flights": count("SELECT COUNT(*) FROM fares") == 0,
         "discover": count("SELECT COUNT(*) FROM found_places") == 0,
-        "research": count("SELECT COUNT(*) FROM research_bands") == 0,
-        "hotels": count("SELECT COUNT(*) FROM lodging_bands") == 0,
-        "seasonality": count("SELECT COUNT(*) FROM price_index") == 0,
     }
     due: dict[str, str] = {}
     for step, max_age in MAX_AGE.items():
@@ -623,10 +395,7 @@ def due_steps(conn: sqlite3.Connection, now: datetime | None = None, extras: lis
     if extras and (row is None or row[0] != ",".join(sorted(extras))):
         due.setdefault("extras", "hand-picked destination list changed")
     if "select" in due or "extras" in due:
-        # New destinations need fresh flights and hotels too.
-        due.setdefault("flights", "destination list changed")
-        due.setdefault("hotels", "destination list changed")
-        due.setdefault("seasonality", "destination list changed")
+        due.setdefault("flights", "destination list changed")  # new destinations need fares too
     return due
 
 
@@ -642,9 +411,6 @@ def refresh_auto(conn: sqlite3.Connection, s: Settings, force: tuple[str, ...] =
         "extras": add_extras,
         "flights": refresh_flights,
         "discover": refresh_discover,
-        "hotels": refresh_hotels,
-        "seasonality": refresh_seasonality,
-        "research": refresh_research,
     }
     outcome: dict[str, str] = {}
     for step, fn in steps.items():
@@ -658,5 +424,6 @@ def refresh_auto(conn: sqlite3.Connection, s: Settings, force: tuple[str, ...] =
             outcome[step] = f"FAILED ({due[step]}): {type(e).__name__}: {str(e)[:200]}"
     # Bands are derived from stored hotel prices, so rebuilding is free; doing it every run means a change to
     # the band rules reaches the site on the next run instead of waiting for the weekly hotel refresh.
+    outcome["hotel research"] = f"seeded: {seed_hotel_research(conn, s)}"
     outcome["bands"] = f"rebuilt: {rebuild_bands(conn)}"
     return outcome

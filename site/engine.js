@@ -146,6 +146,17 @@ function lodgingComponent(dest, req, nights, month, today, C, season = 1) {
         (season !== 1 ? `, dates priced x${season.toFixed(2)} vs sample dates` : ""),
     };
   }
+  const hm = C.hotelModel;
+  if (hm && hm.alpha[req.tier] != null) {
+    // Fitted on the researched places (fallback.py fit_hotel_model); a price level of 0 must not reach the logarithm.
+    const price = Math.exp(hm.alpha[req.tier] + hm.gamma * Math.log(Math.max(dest.priceLevel ?? 1, 0.05)));
+    return {
+      name: "lodging",
+      ...scale({ low: price * hm.low, expected: price, high: price * hm.high }, rooms * nights),
+      confidence: "estimated",
+      detail: rooms + " room(s), no hotel research for this place; estimated from the country's price level and " + hm.n + " researched prices",
+    };
+  }
   const base = C.nightlyBase[req.tier] * (dest.priceLevel ?? 1);
   return {
     name: "lodging",

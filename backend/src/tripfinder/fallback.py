@@ -23,12 +23,14 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
 
-from .engine import DestinationData, FlightModel
+from .engine import DestinationData, FlightModel, HotelModel
 
 GEONAMES_URL = "https://download.geonames.org/export/dump/cities15000.zip"  # CC BY 4.0, cities over 15,000 people
 MATCH_KM = 60  # a city's airport city must be this close
 MIN_ROUTES = 8  # fewer routes than this: no model (and so no rough places)
 MIN_FARES = 3  # a route needs this many cached fares to count
+MIN_HOTEL_PRICES = 15  # fewer researched hotel prices than this (or places below): no hotel model
+MIN_HOTEL_PLACES = 8
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -81,6 +83,36 @@ def route_points(dests: Iterable[DestinationData], origin_country: str) -> list[
         if n >= MIN_FARES:
             out.append((d.km, statistics.median(cheapest.values())))
     return out
+
+
+def _fit_tiers(points: list[tuple[str, str, float, float]]) -> tuple[dict[str, float], float]:
+    """ln(price) = alpha[tier] + gamma * ln(level): one intercept per comfort tier and a shared slope."""
+    by_tier: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for _, tier, level, price in points:
+        by_tier[tier].append((math.log(level), math.log(price)))
+    means = {t: (statistics.fmean(x for x, _ in v), statistics.fmean(y for _, y in v)) for t, v in by_tier.items()}
+    num = sum((x - means[t][0]) * (y - means[t][1]) for t, v in by_tier.items() for x, y in v)
+    den = sum((x - means[t][0]) ** 2 for t, v in by_tier.items() for x, _ in v)
+    gamma = num / den if den else 0.0
+    return {t: m[1] - gamma * m[0] for t, m in means.items()}, gamma
+
+
+def fit_hotel_model(points: Iterable[tuple[str, str, float, float]]) -> HotelModel | None:
+    """points are (place, tier, price level, researched typical nightly price). The spread comes from leaving each
+    place out in turn, so a place's own answer never judges the model. None when there is too little research."""
+    pts = [(p, t, lvl, price) for p, t, lvl, price in points if lvl > 0 and price > 0]
+    places = sorted({p for p, *_ in pts})
+    if len(pts) < MIN_HOTEL_PRICES or len(places) < MIN_HOTEL_PLACES:
+        return None
+    alpha, gamma = _fit_tiers(pts)
+    resid = []
+    for place in places:
+        a, g = _fit_tiers([x for x in pts if x[0] != place])
+        resid += [math.log(price) - (a[t] + g * math.log(lvl)) for p, t, lvl, price in pts if p == place and t in a]
+    resid.sort()
+    quantile = lambda f: resid[min(len(resid) - 1, max(0, round(f * (len(resid) - 1))))]
+    low, high = min(math.exp(quantile(0.1)), 0.9), max(math.exp(quantile(0.9)), 1.1)
+    return HotelModel({t: round(v, 4) for t, v in sorted(alpha.items())}, round(gamma, 4), round(low, 3), round(high, 3), len(pts))
 
 
 # ---- Which places -----------------------------------------------------------------------------------------
