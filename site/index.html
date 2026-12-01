@@ -198,6 +198,7 @@
   .btn.primary:hover { background: var(--cta-hover); }
   .btn.secondary { border: 2px solid var(--brand); color: var(--brand); }
   .btn.secondary:hover { background: var(--surface-2); }
+  .livecheck { display: grid; gap: 6px; }
   .fine { font-size: 12px; color: var(--muted); margin: -4px 0 0; }
   .fine.feedback { margin-top: 2px; }
 
@@ -369,6 +370,31 @@ function feedbackLink(p, req, who) {
   return `mailto:${FEEDBACK_TO}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
+// Live price check (docs/live-checks.md). Off until LIVE_CHECKS is true and the Pages Function /api/live is set up.
+// Runs only when someone presses the button, never on page load: each check is a metered search at the supplier.
+const LIVE_CHECKS = false;
+function liveCheck(p, req) {
+  const out = el("p", { class: "fine", role: "status" });
+  const btn = el("button", { class: "btn secondary", type: "button" }, "Check live price");
+  const base = { origin: data.origin, dest: p.dest.code, city: p.dest.name, country: p.dest.country, checkin: p.fare.depart, checkout: p.fare.ret, adults: req.adults, tier: req.tier };
+  const ask = (kind) => fetch(`/api/live?${new URLSearchParams({ ...base, kind })}`).then((r) => r.json()).catch(() => ({ status: "error" }));
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    out.textContent = "Checking live prices...";
+    const [flight, hotel] = await Promise.all([ask("flight"), ask("hotel")]);
+    const bits = [];
+    if (flight.perPerson) bits.push(`flights ${money(flight.total)} for ${req.adults}`);
+    if (hotel.nightlyTypical) bits.push(`${tierName(req.tier)} hotels about ${money(hotel.nightlyTypical)} a night (${money(hotel.nightlyLow)} to ${money(hotel.nightlyHigh)})`);
+    const when = new Date(flight.fetchedAt ?? hotel.fetchedAt ?? Date.now()).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" });
+    out.textContent = bits.length
+      ? `Live at ${when}: ${bits.join("; ")}. Prices change quickly; the partner links show what you will pay.`
+      : "No live price right now. The estimate above still stands.";
+    btn.disabled = false;
+  });
+  return el("div", { class: "livecheck" }, btn, out);
+}
+const tierName = (t) => ({ budget: "budget", mid: "mid-range", upscale: "upscale" })[t] ?? t;
+
 function card(p, req, data) {
   const travellers = req.adults + req.children;
   const who = [`${req.adults} adult${req.adults > 1 ? "s" : ""}`, req.children ? `${req.children} child${req.children > 1 ? "ren" : ""}` : null].filter(Boolean).join(", ");
@@ -483,6 +509,7 @@ function card(p, req, data) {
   if (g && p.fare.mode !== "car" && g.link) ctas.append(el("a", { class: "btn primary", href: g.link, target: "_blank", rel: "noopener" }, `Check fares on ${g.partner || "the operator's site"}`, newTab()));
   if (hotel) ctas.append(el("a", { class: `btn ${ctas.childElementCount ? "secondary" : "primary"}`, href: hotel.url, target: "_blank", rel: "noopener sponsored" }, `See hotels on ${hotel.partner}`, newTab()));
   if (ctas.childElementCount < 2) ctas.style.gridTemplateColumns = "1fr";
+  if (LIVE_CHECKS && !g && p.fare.depart && p.fare.ret) b.append(liveCheck(p, req));
   b.append(ctas, el("p", { class: "fine" }, "Prices are estimates. The buttons open the partner's site in a new tab, where you check the live price and book. They may be affiliate links."));
   b.append(el("p", { class: "fine feedback" }, el("a", { href: feedbackLink(p, req, who) }, "Was this price right? Tell us what you found")));
 

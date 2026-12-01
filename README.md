@@ -8,6 +8,7 @@ Enter a total trip budget and get whole trips from a Canadian city (Toronto, Mon
 
 - `backend/`: Python data jobs and the pricing engine. The jobs refresh cached fares (Aviasales), price hotels from public price research and a model of price levels, and load price levels (World Bank) and Canadian travel advisories. See [backend/README.md](backend/README.md).
 - `site/`: the static test site served by GitHub Pages. `python -m tripfinder export` writes `site/data.json`, and `site/engine.js` prices trips in the browser. A parity test (`node --test site/tests/parity.test.mjs`) checks it against the Python engine.
+- `functions/`: Cloudflare Pages Functions: the www redirect and `api/live.js`, the LiteAPI live price check (off by default; [docs/live-checks.md](docs/live-checks.md)). Tests: `node --test functions/tests/live.test.mjs`.
 - `docs/`: spec, plan, data coverage report and [proof-of-concept report](docs/poc-report.md).
 
 ## Lists kept in the repo (data/seed/)
