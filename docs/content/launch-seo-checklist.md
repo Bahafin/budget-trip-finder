@@ -8,17 +8,17 @@ Who does each item: **O** = owner, **D** = development session.
 
 | ✓ | Item | Who | Status 2026-11-26 |
 |---|---|---|---|
-| ☐ | Own domain live (farenough.ca), and `SITE_URL` + `BRAND_NAME` in `pages.py` switched | O, D | Not registered |
+| ☐ | Launch domain final (farenoughtrips.com resolves to the site since 2026-12-01; farenough.ca not registered), and `SITE_URL` + `BRAND_NAME` in `pages.py` switched | O, D | Domain live, switch not done |
 | ☐ | Gate B (TICO) decided | O | Open |
 | ☐ | GitHub Pages URL redirects to the new domain (or the old site is noindexed) so the two don't compete | D | — |
 | ☐ | `robots.txt` at the domain root: allow all, plus a `Sitemap:` line ([ai-visibility.md §2](ai-visibility.md)) | D | Not possible on the sub-path |
 | ☐ | Sitemap lists only pages that pass their gate. Already built: `site/from-toronto/sitemap.xml`; for robots.txt it needs to sit at the root, or be listed in a sitemap index there | D | Built, written only when indexable |
 | ☐ | Canonical on every page points to the new domain (it's built from `SITE_URL`) | D | Built |
-| ☐ | Home page (`index.html`) links to `/from-toronto/`. Today nothing links to the generated pages, which would leave them **orphaned** | D | **Not done** |
-| ☐ | Trip finder results link to the matching destination page ("See the full cost breakdown") | D | Not done |
+| ☑ | Home page (`index.html`) links to `/from-<city>/` (header and footer) | D | Done by 2026-11-27 |
+| ☑ | Trip finder results link to the matching destination page; places without a written page open the one-place view (`/?place=CODE`) | D | Done (2026-11-26 and 2026-12-01) |
 | ☐ | Email sign-up works (provider chosen, CASL consent) | O, D | Placeholder |
 | ☐ | About page with a named owner and how to reach us (trust signal for Google and AI tools) | O | Not written |
-| ☐ | Privacy page (no cookies today; the email provider changes that) | O | Not written |
+| ☑ | Privacy page (updated 2026-12-01 for the cookieless usage counts) | O, D | Written; revisit when the email provider is chosen |
 
 ## Already handled by the generator (tested)
 

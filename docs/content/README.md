@@ -9,7 +9,7 @@ Written 2026-11-25. Brand: **Far Enough** (pages say "Budget Trip Finder" until 
 - **New docs:** [ai-visibility.md](ai-visibility.md) (prompts to track, getting cited), [launch-seo-checklist.md](launch-seo-checklist.md) (what must be true before indexing) and a drafted spending-money guide.
 
 **The three things that matter most before launch:**
-1. Link the home page and the trip finder results to `/from-toronto/`. Today the pages are orphans.
+1. ~~Link the home page and the trip finder results to `/from-toronto/`~~ done (home page 2026-11-27; finder cards link to the pages, or to the one-place view, by 2026-12-01).
 2. The owner's About page.
 3. The owner's own paragraph on the top destination pages.
 
