@@ -279,7 +279,7 @@
 </main>
 
 <script type="module">
-import { flightLinkFor, pricePackage, hotelLinkFor, prepare, roomsNeeded, search } from "./engine.js";
+import { flightLinkFor, pricePackage, hotelLinkFor, prepare, roomsNeeded, search, bestPackage } from "./engine.js";
 import { PHOTOS } from "./photos.js";
 
 const f = document.getElementById("f");
@@ -411,8 +411,10 @@ function card(p, req, data) {
     fig.append(img);
   }
   const hub = pageIndex[p.dest.code];
-  const name = hub
-    ? el("a", { class: "place-link", href: hub }, p.dest.name, el("span", { class: "sr-only" }, ": full cost breakdown"))
+  // Places without a written page (new finds, rough estimates) open the finder in one-place mode instead.
+  const href = hub ?? (placeCode === p.dest.code ? null : placeHref(p.dest.code, req));
+  const name = href
+    ? el("a", { class: "place-link", href }, p.dest.name, el("span", { class: "sr-only" }, ": full cost breakdown"))
     : p.dest.name;
   fig.append(
     el("span", { class: `fit ${p.fit}`, title: p.fit === "stretch" ? "Fits only if prices land at the low end" : null },
@@ -544,6 +546,20 @@ for (const [id, text] of [["descriptor", `Whole-trip budgets from ${originName}`
 }
 for (const id of ["toplink", "footlink"]) document.getElementById(id).setAttribute("href", `from-${originSlug}/`);
 setTimeout(() => document.body.classList.add("loaded"), 4000); // never leave the sections below hidden
+// One-place mode: ?place=<code> shows a single place (any place we hold data for), filled from the same data as the finder.
+const placeCode = (new URLSearchParams(location.search).get("place") ?? "").toUpperCase().replace(/[^A-Z]/g, "");
+const placeHref = (code, req) => `?${new URLSearchParams({ place: code, ...(fromSlug ? { from: fromSlug } : {}), budget: req.budget, adults: req.adults, children: req.children, tier: req.tier })}`;
+// Cookieless usage counts (no visitor id; see docs/analytics-events.md). Fails silently, never blocks the page.
+let lastSearchEvent = 0, placeSent = false;
+function track(e, fields = {}) {
+  try { navigator.sendBeacon("/api/e", new Blob([JSON.stringify({ e, from: originSlug, ...fields })], { type: "application/json" })); } catch {}
+}
+document.addEventListener("click", (ev) => {
+  const a = ev.target.closest?.('a[rel~="sponsored"]');
+  if (!a) return;
+  const code = a.closest("article.card")?.querySelector("h2")?.id?.replace(/^t-/, "") ?? "";
+  track("out", { code, kind: /hotel/i.test(a.textContent) ? "hotel" : "flight" });
+});
 const everyPlace = prepare(data, today);
 // Places with no cached fares ("rough") are priced from distance: shown after the solid results, never mixed in.
 const dests = everyPlace.filter((d) => !d.rough);
@@ -655,6 +671,10 @@ function run(e) {
     out.replaceChildren();
     return;
   }
+  if (placeCode) {
+    if (!placeSent) { placeSent = true; track("place", { code: placeCode, tier: req.tier, budget: req.budget, people: req.adults + req.children }); }
+    return runPlace(req);
+  }
   let results;
   try {
     results = search(themed(), req, today, data.constants).slice(0, 15);
@@ -665,6 +685,7 @@ function run(e) {
   }
   out.replaceChildren(...results.map((p) => card(p, req, data)));
   document.body.classList.add("loaded");
+  if (Date.now() - lastSearchEvent > 8000) { lastSearchEvent = Date.now(); track("search", { tier: req.tier, budget: req.budget, results: results.length, people: req.adults + req.children }); }
   const near = closeCalls(req, results);
   if (near) out.append(near);
   const roughEls = chosenThemes.size ? [] : roughCards(search(roughDests, req, today, data.constants), req);
@@ -681,6 +702,27 @@ function run(e) {
     el("small", {}, `${results.length - within ? `Plus ${results.length - within} that ${results.length - within === 1 ? "fits" : "fit"} only if prices land low. ` : ""}${req.month ? monthName(req.month) : "Any month"}, estimates in CAD.`),
   );
   out.append(...roughEls);
+}
+
+// One place: its cheapest trip with these settings, then the cheapest trip in each month it can be priced for.
+function runPlace(req) {
+  const d = everyPlace.find((x) => x.code === placeCode);
+  const back = el("a", { href: `?${new URLSearchParams({ ...(fromSlug ? { from: fromSlug } : {}), budget: req.budget, adults: req.adults, children: req.children, tier: req.tier })}` }, `See all trips from ${originName}`);
+  const best = d && bestPackage(d, req, today, data.constants);
+  if (!best) {
+    status.replaceChildren(d ? `No trip to ${d.name} priced with these settings` : "We have no data for that place from here", el("small", {}, back));
+    out.replaceChildren();
+    return;
+  }
+  document.title = `${d.name} from ${originName}: what a trip costs | Far Enough`;
+  status.replaceChildren(`${d.name} from ${originName}`, el("small", {}, "The longest trip that fits your budget, or the closest to it; change the amounts above to re-price it. ", back));
+  out.replaceChildren(card(best, req, data));
+  const monthsHere = [...new Set([...d.fares.map((x) => x.month), ...(d.rough ? data.constants.flightModel?.months ?? [] : []), ...(d.ground ? d.bands.map((b) => b.month).filter((m) => m >= today.slice(0, 7)) : [])])].sort();
+  const rows = monthsHere.map((m) => bestPackage(d, { ...req, month: m }, today, data.constants)).filter(Boolean);
+  if (rows.length > 1 && new Set(rows.map((p) => Math.round(p.total.expected))).size > 1) out.append(el("section", { class: "close" },
+    el("h3", {}, `The best fit in each month`),
+    el("ul", {}, ...rows.map((p) => el("li", {}, `${monthName(p.fare.depart.slice(0, 7))} · ${p.nights} nights · ${money(p.total.expected)} (likely ${money(p.total.low)} – ${money(p.total.high)})`)))));
+  document.body.classList.add("loaded");
 }
 
 // Places we have no cached fares for, priced from distance: a heading, six cards, and a button for up to 24 more.
