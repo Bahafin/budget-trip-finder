@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -117,10 +118,14 @@ def find_photo(meter: Meter, name: str) -> dict[str, str] | None:
     return None
 
 
-def fill_photos(meter: Meter, missing: list[dict[str, str]], path: Path = PHOTOS) -> list[str]:
+def fill_photos(meter: Meter, missing: list[dict[str, str]], path: Path = PHOTOS, max_seconds: float = 300) -> list[str]:
+    """Look for photos for up to max_seconds; the rest wait for the next run, so this can never stall a deploy."""
     photos = load_photos(path)
     added = []
+    start = time.monotonic()
     for m in missing:
+        if time.monotonic() - start > max_seconds:
+            break
         found = find_photo(meter, m["name"])
         if found:
             photos[m["code"]] = found

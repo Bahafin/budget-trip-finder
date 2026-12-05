@@ -93,7 +93,10 @@ def main(argv: list[str] | None = None) -> int:
         from .meter import Meter
 
         files = [Path(args.data), *sorted((Path(args.data).parent / "data").glob("*.json"))]
-        dests = list({d["code"]: d for f in files if f.exists() for d in json.loads(f.read_text(encoding="utf8"))["destinations"]}.values())
+        # Rough-estimate places and new finds have no photo or theme row on purpose (they have no page); only the
+        # listed places do. Looking for photos for all of them took 29 minutes and timed out the daily deploy.
+        dests = [d for d in {d["code"]: d for f in files if f.exists() for d in json.loads(f.read_text(encoding="utf8"))["destinations"]}.values()
+                 if not d.get("rough") and not d.get("found")]
         missing = assets.check(dests, settings.seed_dir, assets.load_photos())
         if args.fill_photos and missing["photo"]:
             added = assets.fill_photos(Meter(conn, "assets"), missing["photo"])

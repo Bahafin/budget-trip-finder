@@ -90,6 +90,8 @@ jobs:
 
       - name: Photos and themes for new destinations
         if: steps.refresh.outputs.have_db == 'true'
+        timeout-minutes: 10
+        continue-on-error: true # a slow photo lookup must never block the deploy
         working-directory: backend
         run: |
           # Finds a real, credited Wikimedia Commons photo for any destination without one (for this deploy only;
